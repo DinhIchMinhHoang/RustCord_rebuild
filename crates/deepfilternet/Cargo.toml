@@ -1,0 +1,17 @@
+# Serein's Rust port of DeepFilterNet3 (https://github.com/ViceVerse-cz/Serein at ee0c4b7),
+# copied unchanged apart from this manifest. See THIRD_PARTY_NOTICES.md.
+[package]
+name = "deepfilternet"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+description = "DeepFilterNet3 noise suppression for 48 kHz mono speech"
+publish = false
+
+[dependencies]
+realfft = "3"
+bytemuck = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
