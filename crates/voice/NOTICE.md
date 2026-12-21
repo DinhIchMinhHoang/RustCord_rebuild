@@ -126,6 +126,7 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | opus2 | 0.4.0 | MIT/Apache-2.0 |
 | libopus_sys (bundles libopus) | 0.3.3 | MIT; bundled libopus is BSD-3-Clause (Xiph.Org Foundation, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo) |
 | rtrb | 0.4.0 | MIT OR Apache-2.0 |
+| nearfield (RustCord addition: Crowded-room voice isolation; `crates/nearfield`, Ground State Foundry Nearfield v2.3.1 weights, network code rewritten in Rust) | 0.1.0 | Apache-2.0 (Ground State Foundry); its realfft 3 (MIT) was already in the graph |
 | deepfilternet (RustCord addition: Enhanced noise suppression; `crates/deepfilternet`, from Serein ee0c4b7) | 0.1.0 | MIT OR Apache-2.0 (port: Serein contributors; DeepFilterNet3 weights and `libDF` code: Hendrik Schröter and contributors); its realfft 3 (MIT) and bytemuck 1 (Zlib OR Apache-2.0 OR MIT) were already in the graph |
 | cpal | 0.18.2 | Apache-2.0 |
 | nnnoiseless (RustCord addition: Voice Isolation) | 0.5.2 | BSD-3-Clause (RNNoise: Joe Neeman, Mozilla, Jean-Marc Valin, Xiph.Org Foundation, Mark Borgerding); its FFT crates easyfft, rustfft, realfft, num-complex, transpose, strength_reduce, primal-check, generic_singleton, array-init are MIT OR Apache-2.0 / MIT, anymap3 BlueOak-1.0.0 OR MIT OR Apache-2.0 |

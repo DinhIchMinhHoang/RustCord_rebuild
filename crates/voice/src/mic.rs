@@ -128,7 +128,12 @@ pub(crate) struct Resampler {
 impl Resampler {
     /// `None` at 48 kHz, where samples pass through untouched.
     pub fn new(rate: u32) -> Option<Self> {
-        if rate == 48_000 || rate == 0 {
+        Self::between(rate, 48_000)
+    }
+    /// Converts `from` Hz to `to` Hz; `None` when they are equal or either is zero.
+    pub fn between(from: u32, to: u32) -> Option<Self> {
+        let rate = from;
+        if from == to || from == 0 || to == 0 {
             return None;
         }
         let gcd = |mut a: u64, mut b: u64| {
@@ -137,11 +142,11 @@ impl Resampler {
             }
             a
         };
-        let divisor = gcd(u64::from(rate), 48_000);
-        let (step, denominator) = (u64::from(rate) / divisor, 48_000 / divisor);
+        let divisor = gcd(u64::from(rate), u64::from(to));
+        let (step, denominator) = (u64::from(rate) / divisor, u64::from(to) / divisor);
         let phases = (denominator as usize).min(MAX_PHASES);
         // Zero crossings per input sample, and the inputs each side the kernel reaches.
-        let scale = (48_000.0 / f64::from(rate)).min(1.0);
+        let scale = (f64::from(to) / f64::from(rate)).min(1.0);
         let half = (ZEROS as f64 / scale).ceil() as usize;
         let taps = 2 * half;
         let bessel = |x: f64| {
@@ -261,6 +266,42 @@ mod tests {
             }
         }
         assert!(Resampler::new(48_000).is_none());
+    }
+
+    #[test]
+    fn round_trip_through_16_khz_keeps_the_voice_band() {
+        let tone = |f: f64, n: usize| (2.0 * std::f64::consts::PI * f * n as f64 / 48_000.0).sin() as f32 * 0.5;
+        for frequency in [300.0, 1_000.0, 3_000.0] {
+            let mut down = Resampler::between(48_000, 16_000).unwrap();
+            let mut up = Resampler::between(16_000, 48_000).unwrap();
+            let mut output = Vec::new();
+            for n in 0..24_000 {
+                down.process(tone(frequency, n), |m| up.process(m, |y| output.push(y)));
+            }
+            // The round trip delays by a fixed amount: fit sine and cosine at the tone.
+            let output = &output[4800..];
+            let (mut sin, mut cos) = (0.0, 0.0);
+            for (n, &y) in output.iter().enumerate() {
+                let w = 2.0 * std::f64::consts::PI * frequency * n as f64 / 48_000.0;
+                sin += f64::from(y) * w.sin();
+                cos += f64::from(y) * w.cos();
+            }
+            let len = output.len() as f64;
+            let (a, b) = (2.0 * sin / len, 2.0 * cos / len);
+            let db = 20.0 * ((a * a + b * b).sqrt() / 0.5).log10();
+            assert!(db.abs() < 0.5, "{frequency} Hz: {db} dB");
+            let residual = (output
+                .iter()
+                .enumerate()
+                .map(|(n, &y)| {
+                    let w = 2.0 * std::f64::consts::PI * frequency * n as f64 / 48_000.0;
+                    (f64::from(y) - a * w.sin() - b * w.cos()).powi(2)
+                })
+                .sum::<f64>()
+                / len)
+                .sqrt();
+            assert!(residual < 0.5 * 10f64.powf(-50.0 / 20.0), "{frequency} Hz: {residual}");
+        }
     }
 
     /// CPU cost per rate: `cargo test -p voice --release -- --ignored --nocapture resampling_cost`.

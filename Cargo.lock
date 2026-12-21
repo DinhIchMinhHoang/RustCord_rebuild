@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.50"
+version = "0.4.51"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4390,6 +4390,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nearfield"
+version = "0.1.0"
+dependencies = [
+ "realfft",
+]
+
+[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5947,7 +5954,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.50"
+version = "0.4.51"
 dependencies = [
  "chrono",
  "discord",
@@ -6131,7 +6138,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.50"
+version = "0.4.51"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6192,7 +6199,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.50"
+version = "0.4.51"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -8068,6 +8075,7 @@ dependencies = [
  "libloading",
  "libpulse-sys",
  "log",
+ "nearfield",
  "nnnoiseless",
  "objc2 0.6.5",
  "objc2-av-foundation",

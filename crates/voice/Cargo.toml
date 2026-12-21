@@ -43,6 +43,8 @@ nnnoiseless = { version = "=0.5.2", default-features = false }
 sonora = "=0.3.0"
 # RustCord: "Enhanced noise suppression" (DeepFilterNet3 in pure Rust, from Serein).
 deepfilternet = { path = "../deepfilternet" }
+# RustCord: "Crowded-room voice isolation" (Nearfield, hand-ported to Rust).
+nearfield = { path = "../nearfield" }
 # Go Live: H.264 decoding of watched streams where Media Foundation is unavailable, and
 # the encoder fallback when Media Foundation has no hardware H.264 encoder. Built from the
 # bundled Cisco sources.

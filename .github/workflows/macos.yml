@@ -78,7 +78,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p deepfilternet -p rustcord
+        run: cargo test --locked -p discord -p rencord -p voice -p deepfilternet -p nearfield -p rustcord
 
   package:
     needs: build

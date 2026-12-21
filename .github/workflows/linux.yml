@@ -84,7 +84,7 @@ jobs:
       - name: Test
         # A test that hangs fails the run instead of holding the runner for hours.
         timeout-minutes: 30
-        run: cargo test --locked -p discord -p rencord -p voice -p deepfilternet -p rustcord
+        run: cargo test --locked -p discord -p rencord -p voice -p deepfilternet -p nearfield -p rustcord
 
       - name: Test the login page's script
         run: node apps/rustcord/src/login-handoff.test.mjs

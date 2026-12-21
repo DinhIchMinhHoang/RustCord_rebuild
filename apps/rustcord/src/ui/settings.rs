@@ -3901,6 +3901,16 @@ impl RustCord {
         if self.voice_ui.prefs.voice_isolation {
             if let Some(v) = toggle_row(ui, t, "Enhanced noise suppression (DeepFilterNet)", "Removes more keyboard, mouse and fan noise, using more processor time.", self.voice_ui.prefs.deep_suppression) {
                 self.voice_ui.prefs.deep_suppression = v;
+                if v {
+                    self.voice_ui.prefs.nearfield = false;
+                }
+                self.voice_ui.changed();
+            }
+            if let Some(v) = toggle_row(ui, t, "Crowded-room voice isolation (Nearfield)", "For crowded rooms and far-away voices: removes background chatter. Works at 16 kHz (nothing above 8 kHz), adds about 50 ms of delay and more processor time, and does not remove a clear person speaking next to you.", self.voice_ui.prefs.nearfield) {
+                self.voice_ui.prefs.nearfield = v;
+                if v {
+                    self.voice_ui.prefs.deep_suppression = false;
+                }
                 self.voice_ui.changed();
             }
         }

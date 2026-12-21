@@ -32,6 +32,9 @@ pub struct AudioSettings {
     /// DeepFilterNet3 instead of RNNoise as Voice Isolation's denoiser; does nothing
     /// without Voice Isolation.
     pub deep_suppression: bool,
+    /// Nearfield (16 kHz) instead of RNNoise as Voice Isolation's denoiser, for crowded
+    /// rooms; wins over `deep_suppression` and does nothing without Voice Isolation.
+    pub nearfield: bool,
     /// Echo cancellation (WebRTC's AEC3): what the speakers play is taken back out of the
     /// microphone, so the others don't hear themselves.
     pub echo_cancellation: bool,
@@ -61,6 +64,7 @@ impl Default for AudioSettings {
             output_volume: 1.0,
             voice_isolation: false,
             deep_suppression: false,
+            nearfield: false,
             echo_cancellation: false,
             automatic_gain_control: false,
             listen_to_mic: false,
@@ -82,6 +86,7 @@ static INPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static ISOLATION: AtomicBool = AtomicBool::new(false);
 static DEEP_SUPPRESSION: AtomicBool = AtomicBool::new(false);
+static NEARFIELD: AtomicBool = AtomicBool::new(false);
 static ECHO_CANCELLATION: AtomicBool = AtomicBool::new(false);
 static GAIN_CONTROL: AtomicBool = AtomicBool::new(false);
 static STREAM_ATTENUATION: AtomicU32 = AtomicU32::new(0);
@@ -106,6 +111,7 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     OUTPUT_GAIN.store(gain(settings.output_volume, 2.0).to_bits(), Ordering::Release);
     ISOLATION.store(settings.voice_isolation, Ordering::Release);
     DEEP_SUPPRESSION.store(settings.deep_suppression, Ordering::Release);
+    NEARFIELD.store(settings.nearfield, Ordering::Release);
     ECHO_CANCELLATION.store(settings.echo_cancellation, Ordering::Release);
     GAIN_CONTROL.store(settings.automatic_gain_control, Ordering::Release);
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
@@ -140,6 +146,7 @@ pub fn audio_settings() -> AudioSettings {
         output_volume: output_gain(),
         voice_isolation: ISOLATION.load(Ordering::Acquire),
         deep_suppression: DEEP_SUPPRESSION.load(Ordering::Acquire),
+        nearfield: NEARFIELD.load(Ordering::Acquire),
         echo_cancellation: ECHO_CANCELLATION.load(Ordering::Acquire),
         automatic_gain_control: GAIN_CONTROL.load(Ordering::Acquire),
         listen_to_mic: listen_to_mic(),
@@ -268,9 +275,42 @@ pub(crate) fn scale(frame: &mut Frame, gain: f32) {
     }
 }
 
+/// Timing of a heavy denoiser: units of work counted and timed per window, and the verdict
+/// "too slow" after two windows in a row over budget (one may be a passing load spike).
+#[derive(Default)]
+struct Budget {
+    count: u32,
+    time: Duration,
+    slow_windows: u8,
+    /// Too slow here: RNNoise stands in until the setting changes.
+    slow: bool,
+}
+impl Budget {
+    /// Adds one timed unit; at the end of a window of `window` units returns the time it
+    /// took when that made it the second slow one in a row.
+    fn record(&mut self, took: Duration, window: u32, budget: Duration) -> Option<Duration> {
+        self.time += took;
+        self.count += 1;
+        if self.count < window {
+            return None;
+        }
+        let total = self.time;
+        self.slow_windows = if total > budget { self.slow_windows + 1 } else { 0 };
+        (self.count, self.time) = (0, Duration::ZERO);
+        if self.slow_windows == 2 {
+            self.slow = true;
+            return Some(total);
+        }
+        None
+    }
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Microphone processing before the send gate: echo cancellation (`echo.rs`, about 9 ms of
 /// added latency), automatic gain control, "Voice Isolation" (RNNoise at 48 kHz, two 10 ms
-/// hops per 20 ms frame, about 10 ms of added latency; or DeepFilterNet3, about 30 ms) and the microphone volume. Each stage
+/// hops per 20 ms frame, about 10 ms of added latency; DeepFilterNet3, about 30 ms; or Nearfield at 16 kHz, about 52 ms) and the microphone volume. Each stage
 /// only exists while it is on.
 #[derive(Default)]
 pub(crate) struct Processing {
@@ -279,13 +319,10 @@ pub(crate) struct Processing {
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     /// DeepFilterNet3, while it does the denoising.
     deep: Option<Box<deepfilternet::DeepFilterNet>>,
-    /// Hops DeepFilterNet3 ran in the current [`DEEP_WINDOW`], and the time they took.
-    deep_hops: u32,
-    deep_time: Duration,
-    /// Consecutive windows over [`DEEP_BUDGET`].
-    deep_slow_windows: u8,
-    /// DeepFilterNet3 was too slow here: RNNoise stands in until the setting changes.
-    deep_slow: bool,
+    deep_budget: Budget,
+    /// Nearfield, while it does the denoising.
+    nf: Option<Box<crate::nearfield_stage::Stage>>,
+    nf_budget: Budget,
     /// The last frame was speech by [`gate_speech`]; false while Voice Isolation is off.
     speaking: bool,
 }
@@ -306,6 +343,9 @@ impl Processing {
         if let Some(model) = &mut self.deep {
             model.reset();
         }
+        if let Some(stage) = &mut self.nf {
+            stage.reset();
+        }
         self.speaking = false;
     }
     /// Processes `frame` in place; returns the automatic gain it was raised by (dB), which
@@ -323,17 +363,37 @@ impl Processing {
         let raised = if GAIN_CONTROL.load(Ordering::Acquire) {
             let agc = self.agc.get_or_insert_default();
             // Keys and clicks the last frame wasn't speech must not be turned up.
+            // AGC hold follows the speech verdict of the delayed (Nearfield/DF3) audio, so it lags speech onset by the stage delay; accepted.
             agc.hold = isolation && !self.speaking;
             agc.apply(frame)
         } else {
             self.agc = None;
             0.0
         };
-        let deep = isolation && DEEP_SUPPRESSION.load(Ordering::Acquire);
+        // Nearfield wins when both are set.
+        let nf = isolation && NEARFIELD.load(Ordering::Acquire);
+        let deep = isolation && !nf && DEEP_SUPPRESSION.load(Ordering::Acquire);
         if !deep {
-            (self.deep, self.deep_slow) = (None, false);
-            (self.deep_hops, self.deep_time) = (0, Duration::ZERO);
-            self.deep_slow_windows = 0;
+            self.deep = None;
+            self.deep_budget.reset();
+        }
+        if !nf {
+            self.nf = None;
+            self.nf_budget.reset();
+        }
+        let nf = nf && !self.nf_budget.slow;
+        if nf {
+            let stage = self.nf.get_or_insert_with(|| Box::new(crate::nearfield_stage::Stage::new()));
+            // A NaN would stay in the network's state for good.
+            finite(frame);
+            let start = Instant::now();
+            stage.process(frame);
+            let took = start.elapsed();
+            finite(frame);
+            if let Some(total) = self.nf_budget.record(took, NF_WINDOW, NF_BUDGET) {
+                log::warn!("voice audio: Nearfield too slow ({total:?} for {NF_WINDOW} frames); using RNNoise");
+                self.nf = None;
+            }
         }
         if isolation {
             const HOP: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
@@ -345,24 +405,18 @@ impl Processing {
             let mut output = [0.0f32; HOP];
             let mut speech = [0.0f32; 2];
             for (hop, speech) in frame.as_chunks_mut::<HOP>().0.iter_mut().zip(&mut speech) {
-                let deep = deep && !self.deep_slow;
-                if deep {
+                let deep = (deep && !self.deep_budget.slow) || nf;
+                if deep && !nf {
                     let model = self.deep.get_or_insert_default();
                     // A NaN would stay in the model's recurrent state for good.
                     finite(hop);
                     let start = Instant::now();
                     model.process(hop);
-                    self.deep_time += start.elapsed();
+                    let took = start.elapsed();
                     finite(hop);
-                    self.deep_hops += 1;
-                    if self.deep_hops == DEEP_WINDOW {
-                        // One slow window may be a passing load spike.
-                        self.deep_slow_windows = if self.deep_time > DEEP_BUDGET { self.deep_slow_windows + 1 } else { 0 };
-                        if self.deep_slow_windows == 2 {
-                            log::warn!("voice audio: DeepFilterNet too slow ({:?} for {DEEP_WINDOW} hops); using RNNoise", self.deep_time);
-                            (self.deep, self.deep_slow) = (None, true);
-                        }
-                        (self.deep_hops, self.deep_time) = (0, Duration::ZERO);
+                    if let Some(total) = self.deep_budget.record(took, DEEP_WINDOW, DEEP_BUDGET) {
+                        log::warn!("voice audio: DeepFilterNet too slow ({total:?} for {DEEP_WINDOW} hops); using RNNoise");
+                        self.deep = None;
                     }
                 }
                 for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
@@ -411,6 +465,9 @@ fn gate_speech(speaking: bool, hops: [f32; 2]) -> bool {
 /// DeepFilterNet3 hops timed together, and the most they may take (30% of their 500 ms).
 const DEEP_WINDOW: u32 = 50;
 const DEEP_BUDGET: Duration = Duration::from_millis(150);
+/// Nearfield frames timed together, and the most they may take (50% of their 500 ms).
+const NF_WINDOW: u32 = 25;
+const NF_BUDGET: Duration = Duration::from_millis(250);
 
 /// RNNoise's speech probability from which a frame counts as speech for automatic
 /// sensitivity: the activation threshold Discord's own (Krisp) voice detection uses.
@@ -523,6 +580,7 @@ mod tests {
             output_volume: f32::NAN,
             voice_isolation: true,
             deep_suppression: true,
+            nearfield: false,
             echo_cancellation: true,
             automatic_gain_control: true,
             listen_to_mic: true,
@@ -607,6 +665,45 @@ mod tests {
         DEEP_SUPPRESSION.store(false, Ordering::Release);
         processing.apply(&mut noisy);
         assert!(processing.deep.is_none(), "off frees the model");
+        ISOLATION.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn nearfield_runs_finitely_and_is_freed_when_off() {
+        let _serial = test_serial();
+        let mut processing = Processing::default();
+        ISOLATION.store(true, Ordering::Release);
+        NEARFIELD.store(true, Ordering::Release);
+        let mut seed = 1u32;
+        // One timing window; a debug build may be slow, so only finiteness and presence count.
+        for _ in 0..25 {
+            let mut noisy: Frame = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / 16_777_216.0 * 0.2 - 0.1
+            });
+            processing.apply(&mut noisy);
+            assert!(noisy.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+            assert!(processing.nf.is_some() || processing.nf_budget.slow);
+        }
+        NEARFIELD.store(false, Ordering::Release);
+        let mut quiet = [0.0f32; 960];
+        processing.apply(&mut quiet);
+        assert!(processing.nf.is_none(), "off frees the stage");
+        ISOLATION.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn nearfield_wins_over_deep_when_both_set() {
+        let _serial = test_serial();
+        let mut processing = Processing::default();
+        ISOLATION.store(true, Ordering::Release);
+        NEARFIELD.store(true, Ordering::Release);
+        DEEP_SUPPRESSION.store(true, Ordering::Release);
+        let mut frame: Frame = std::array::from_fn(|i| ((i * 7919) % 200) as f32 / 1000.0 - 0.1);
+        processing.apply(&mut frame);
+        assert!(processing.nf.is_some() && processing.deep.is_none());
+        NEARFIELD.store(false, Ordering::Release);
+        DEEP_SUPPRESSION.store(false, Ordering::Release);
         ISOLATION.store(false, Ordering::Release);
     }
 
@@ -734,7 +831,167 @@ mod tests {
             wav.extend(out.iter().flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes()));
             let to = format!("{path}.{name}.wav");
             std::fs::write(&to, wav).expect("write the WAV");
-            println!("{name}: {sent} of {frames} frames sent -> {to}{}", if processing.deep_slow { " (DeepFilterNet was too slow: partly RNNoise)" } else { "" });
+            println!("{name}: {sent} of {frames} frames sent -> {to}{}", if processing.deep_budget.slow { " (DeepFilterNet was too slow: partly RNNoise)" } else { "" });
+        }
+        set_audio_settings(&AudioSettings::default());
+    }
+
+    /// End-to-end check of the noise modes through `Processing::apply`: delay, level, SI-SDR,
+    /// timing and fifo drift; WAVs go to latency-bench\listen-e2e:
+    /// `cargo test -p voice --release -- --ignored --nocapture nearfield_e2e_wav`.
+    #[test]
+    #[ignore]
+    fn nearfield_e2e_wav() {
+        const ROOT: &str = r"D:\00_Workspace\Code_Playground\Discord_Rust\latency-bench";
+        let read = |path: &str| -> (Vec<f32>, u32) {
+            let bytes = std::fs::read(path).expect("read WAV");
+            let (mut at, mut rate, mut data) = (12, 0, &bytes[..0]);
+            while at + 8 <= bytes.len() {
+                let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
+                let body = &bytes[at + 8..bytes.len().min(at + 8 + size)];
+                match &bytes[at..at + 4] {
+                    b"fmt " => rate = u32::from_le_bytes(body[4..8].try_into().unwrap()),
+                    b"data" => data = body,
+                    _ => {}
+                }
+                at += 8 + size + size % 2;
+            }
+            (data.as_chunks::<2>().0.iter().map(|s| f32::from(i16::from_le_bytes(*s)) / 32_768.0).collect(), rate)
+        };
+        let write = |path: &str, out: &[f32]| {
+            let size = (out.len() * 2) as u32;
+            let mut wav = [&b"RIFF"[..], &(36 + size).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(), &48_000u32.to_le_bytes(), &96_000u32.to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &size.to_le_bytes()].concat();
+            wav.extend(out.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32_767.0).round() as i16).to_le_bytes()));
+            std::fs::write(path, wav).expect("write WAV");
+        };
+        // 20 ms frames above 1/1000 of the loudest one: what the standalone evaluation counts.
+        let active = |x: &[f32]| -> Vec<bool> {
+            let power: Vec<f64> = x.chunks(960).map(|c| c.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / c.len() as f64).collect();
+            let top = power.iter().cloned().fold(0.0, f64::max);
+            x.chunks(960).zip(&power).flat_map(|(c, p)| vec![*p > top / 1000.0; c.len()]).collect()
+        };
+        let energy = |x: &[f32], mask: &[bool]| -> f64 { x.iter().zip(mask).filter(|(_, m)| **m).map(|(s, _)| f64::from(*s).powi(2)).sum() };
+        let arms = |x: &[f32]| -> f64 {
+            let mask = active(x);
+            (energy(x, &mask) / mask.iter().filter(|m| **m).count() as f64).sqrt()
+        };
+        // Gain of `y` over `x` (dB) on the frames where `x` is active.
+        let gain = |y: &[f32], x: &[f32]| -> f64 {
+            let mask = active(x);
+            10.0 * ((energy(y, &mask) / energy(x, &mask).max(1e-20)) + 1e-20).log10()
+        };
+        let sisdr = |x: &[f32], y: &[f32]| -> f64 {
+            let dot: f64 = x.iter().zip(y).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum();
+            let (xx, yy): (f64, f64) = (x.iter().map(|a| f64::from(*a).powi(2)).sum(), y.iter().map(|a| f64::from(*a).powi(2)).sum());
+            let s = dot * dot / xx;
+            10.0 * (s / (yy - s).max(1e-20)).log10()
+        };
+        // Delay of `y` behind `x` in samples (0..=MAX): coarse on 8-sample sums, then exact.
+        const MAX: usize = 9_600;
+        let delay = |x: &[f32], y: &[f32]| -> usize {
+            let n = x.len().min(y.len() - MAX);
+            let dec = |s: &[f32]| -> Vec<f32> { s.chunks_exact(8).map(|c| c.iter().sum()).collect() };
+            let (xd, yd) = (dec(&x[..n]), dec(y));
+            let score = |a: &[f32], b: &[f32]| -> f64 { a.iter().zip(b).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum() };
+            let coarse = (0..=MAX / 8).max_by(|a, b| score(&xd, &yd[*a..]).total_cmp(&score(&xd, &yd[*b..]))).unwrap();
+            let around = coarse * 8;
+            (around.saturating_sub(8)..=(around + 8).min(MAX)).max_by(|a, b| score(&x[..n], &y[*a..]).total_cmp(&score(&x[..n], &y[*b..]))).unwrap()
+        };
+        let run = |processing: &mut Processing, input: &[f32], times: &mut Vec<f64>| -> Vec<f32> {
+            let mut out = Vec::with_capacity(input.len());
+            for chunk in input.as_chunks::<960>().0 {
+                let mut frame = *chunk;
+                let start = std::time::Instant::now();
+                processing.apply(&mut frame);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                out.extend_from_slice(&frame);
+            }
+            assert_eq!(out.len(), input.len(), "output length");
+            out
+        };
+        let _serial = test_serial();
+        let wav48 = |name: &str| {
+            let (x, rate) = read(&format!(r"{ROOT}\yt-clips\{name}.wav"));
+            assert_eq!(rate, 48_000);
+            x
+        };
+        // ESC-50 is 44.1 kHz: linear resampling is enough for noise; looped to the length wanted.
+        let esc = |name: &str, len: usize| -> Vec<f32> {
+            let (x, rate) = read(&format!(r"{ROOT}\esc50\{name}.wav"));
+            assert_eq!(rate, 44_100);
+            (0..len).map(|i| {
+                let at = (i as f64 * 44_100.0 / 48_000.0) % x.len() as f64;
+                let (k, f) = (at as usize, (at - at.floor()) as f32);
+                x[k] * (1.0 - f) + x[(k + 1) % x.len()] * f
+            }).collect()
+        };
+        let (win, lead_len) = (480_000usize, 192_000usize);
+        let others: Vec<(&str, Vec<f32>, f64)> = vec![
+            ("o1_babble", wav48("o1_babble"), -12.0),
+            ("o2_speaker", wav48("o2_speaker"), -12.0),
+            ("keyboard", esc("1-137-A-32", win), 5.0),
+            ("vacuum", esc("1-100210-A-36", win), 5.0),
+        ];
+        let settings: [(&str, bool, bool, bool); 4] = [("rnnoise", true, false, false), ("df3", true, true, false), ("nearfield", true, false, true), ("none", false, false, false)];
+        let apply = |(_, iso, deep, nf): (&str, bool, bool, bool)| {
+            set_audio_settings(&AudioSettings { voice_isolation: iso, deep_suppression: deep, nearfield: nf, ..AudioSettings::default() });
+        };
+        std::fs::create_dir_all(format!(r"{ROOT}\listen-e2e")).expect("mkdir");
+        let mut timing: Vec<Vec<f64>> = vec![vec![]; 4];
+        let mut bad = [0usize; 4];
+        println!("{:<22} {:<9} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6}", "scenario", "setting", "dly ms", "unp", "sdr", "gp", "go", "att", "pump");
+        for primary in ["p1_vi", "p2_en"] {
+            let s1: Vec<f32> = wav48(primary)[..win].to_vec();
+            for (oname, other_full, level) in &others {
+                let mut other: Vec<f32> = other_full[..win].to_vec();
+                // Speech others sit `level` dB re the primary; noises sit at the given SNR.
+                let scale = (arms(&s1) / arms(&other) * 10f64.powf(if *level < 0.0 { *level } else { -*level } / 20.0)) as f32;
+                other.iter_mut().for_each(|s| *s *= scale);
+                let mix: Vec<f32> = s1.iter().zip(&other).map(|(a, b)| a + b).collect();
+                let alone: Vec<f32> = s1[..lead_len].iter().chain(&other).copied().collect();
+                let scenario = format!("{primary}+{oname}");
+                write(&format!(r"{ROOT}\listen-e2e\{scenario}.input.wav"), &mix);
+                for (i, setting) in settings.iter().enumerate() {
+                    apply(*setting);
+                    let mut processing = Processing::default();
+                    let y = run(&mut processing, &mix, &mut timing[i]);
+                    let mut processing = Processing::default();
+                    let ya = run(&mut processing, &alone, &mut timing[i]);
+                    bad[i] += y.iter().chain(&ya).filter(|s| !s.is_finite()).count();
+                    write(&format!(r"{ROOT}\listen-e2e\{scenario}.{}.wav", setting.0), &y);
+                    let d = delay(&s1[..win - MAX], &y);
+                    let (da, n) = (delay(&alone[..alone.len() - MAX], &ya), win - d);
+                    let sdr = sisdr(&s1[..n], &y[d..]);
+                    let unp = sisdr(&s1, &mix);
+                    let gp = gain(&ya[da..da + lead_len], &alone[..lead_len]);
+                    let go = gain(&ya[lead_len + da..], &alone[lead_len..alone.len() - da]);
+                    // Pumping: spread of the primary's gain over 1 s blocks of the lead-in.
+                    let blocks: Vec<f64> = (0..4).map(|b| gain(&ya[da + b * 48_000..da + (b + 1) * 48_000], &alone[b * 48_000..(b + 1) * 48_000])).collect();
+                    let pump = blocks.iter().cloned().fold(f64::MIN, f64::max) - blocks.iter().cloned().fold(f64::MAX, f64::min);
+                    println!("{:<22} {:<9} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1} {:>6.1}", scenario, setting.0, d as f64 / 48.0, unp, sdr, gp, go, gp - go, pump);
+                }
+            }
+        }
+        println!("{:<9} {:>9} {:>9} {:>9} {:>8}", "setting", "mean ms", "p99 ms", "max ms", "nonfinite");
+        for (i, setting) in settings.iter().enumerate() {
+            let mut t = timing[i].clone();
+            t.sort_by(f64::total_cmp);
+            println!("{:<9} {:>9.3} {:>9.3} {:>9.3} {:>8}", setting.0, t.iter().sum::<f64>() / t.len() as f64, t[t.len() * 99 / 100], t[t.len() - 1], bad[i]);
+        }
+        // Fifo: 120 s of looped audio; the delay must not drift.
+        let clip = wav48("p1_vi");
+        let long: Vec<f32> = clip.iter().cycle().take(120 * 48_000).copied().collect();
+        for setting in &settings[2..3] {
+            apply(*setting);
+            let mut processing = Processing::default();
+            let mut times = vec![];
+            let y = run(&mut processing, &long, &mut times);
+            let seg = 10 * 48_000;
+            let first = delay(&long[..seg], &y[..seg + MAX]);
+            let end = long.len() - seg - MAX;
+            let last = delay(&long[end..end + seg], &y[end..end + seg + MAX]);
+            println!("fifo {}: delay start {:.1} ms, end {:.1} ms, nonfinite {}, slow fallback {}", setting.0, first as f64 / 48.0, last as f64 / 48.0, y.iter().filter(|s| !s.is_finite()).count(), processing.nf_budget.slow);
+            assert_eq!(first, last, "fifo drift");
         }
         set_audio_settings(&AudioSettings::default());
     }

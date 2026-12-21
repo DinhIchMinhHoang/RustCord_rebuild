@@ -1,5 +1,7 @@
 {
+  "Crowded-room voice isolation (Nearfield)": "Tách giọng trong phòng đông người (Nearfield)",
   "Enhanced noise suppression (DeepFilterNet)": "Chặn tiếng ồn nâng cao (DeepFilterNet)",
+  "For crowded rooms and far-away voices: removes background chatter. Works at 16 kHz (nothing above 8 kHz), adds about 50 ms of delay and more processor time, and does not remove a clear person speaking next to you.": "Dành cho nơi đông người và giọng nói ở xa: loại bỏ tiếng nói chuyện nền. Chạy ở 16 kHz (không có âm trên 8 kHz), thêm khoảng 50 ms độ trễ và tốn thêm bộ xử lý, không loại bỏ được người nói rõ ngay cạnh bạn.",
   "If the installer says it is already installed, remove or repair \"Microsoft Edge WebView2 Runtime\" in Windows Settings > Apps, or run the offline \"Evergreen Standalone Installer\". Then restart your PC.": "Nếu trình cài đặt báo đã được cài rồi, hãy gỡ hoặc sửa chữa \"Microsoft Edge WebView2 Runtime\" trong Cài đặt Windows > Ứng dụng, hoặc chạy bản cài ngoại tuyến \"Evergreen Standalone Installer\". Sau đó khởi động lại PC.",
   "Removes more keyboard, mouse and fan noise, using more processor time.": "Lọc thêm tiếng bàn phím, chuột và quạt, tốn thêm tài nguyên bộ xử lý.",
   "  Looking for devices…": "  Đang tìm thiết bị…",

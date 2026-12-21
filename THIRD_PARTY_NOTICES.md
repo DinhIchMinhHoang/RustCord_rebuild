@@ -135,6 +135,15 @@ by Serein. The upstream license texts, to ship with binary distributions, are
 [`LICENSE-MIT`](crates/deepfilternet/LICENSE-MIT) and
 [`LICENSE-APACHE`](crates/deepfilternet/LICENSE-APACHE).
 
+## Nearfield
+
+Voice & Video's "Crowded-room voice isolation" is `crates/nearfield`: the Nearfield v2.3.1
+network by [Ground State Foundry](https://github.com/Ground-State-Foundry/nearfield)
+(Apache-2.0). Its weights were converted into that crate (see
+[`PROVENANCE.md`](crates/nearfield/PROVENANCE.md)); the network code was rewritten in Rust
+for RustCord. The license text and notice to ship with binary distributions are
+[`LICENSE-APACHE`](crates/nearfield/LICENSE-APACHE) and [`NOTICE`](crates/nearfield/NOTICE).
+
 ## sonora (WebRTC echo cancellation)
 
 Voice & Video's "Echo Cancellation" (`crates/voice/src/echo.rs`) is WebRTC's AEC3, through

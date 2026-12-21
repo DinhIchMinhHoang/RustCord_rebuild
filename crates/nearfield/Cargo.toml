@@ -1,0 +1,15 @@
+# Hand port of the Nearfield v2.3.1 "fast" network (see PROVENANCE.md).
+[package]
+name = "nearfield"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version.workspace = true
+description = "Nearfield v2.3.1 noise and background-voice suppression for 16 kHz mono speech"
+publish = false
+
+[dependencies]
+realfft = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

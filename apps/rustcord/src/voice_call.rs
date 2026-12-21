@@ -233,6 +233,9 @@ pub struct VoicePrefs {
     pub voice_isolation: bool,
     /// "Enhanced noise suppression (DeepFilterNet)", used while noise suppression is on.
     pub deep_suppression: bool,
+    /// "Crowded-room voice isolation (Nearfield)", used while noise suppression is on; it
+    /// replaces `deep_suppression`.
+    pub nearfield: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
     /// (on with Voice Isolation, off in Studio), as in Discord.
     pub automatic_gain_control: bool,
@@ -339,6 +342,7 @@ impl Default for VoicePrefs {
             output_volume: 100.0,
             voice_isolation: true,
             deep_suppression: false,
+            nearfield: false,
             automatic_gain_control: true,
             echo_cancellation: true,
             listen_to_mic: false,
@@ -467,7 +471,8 @@ impl VoicePrefs {
             input_volume: self.input_volume / 100.0,
             output_volume: self.output_volume / 100.0,
             voice_isolation: self.voice_isolation,
-            deep_suppression: self.deep_suppression,
+            deep_suppression: self.deep_suppression && !self.nearfield,
+            nearfield: self.nearfield,
             echo_cancellation: if self.custom_profile { self.echo_cancellation } else { self.voice_isolation },
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },
             listen_to_mic: self.listen_to_mic,
@@ -1985,6 +1990,9 @@ mod tests {
         assert!(old.disabled_videos.is_empty() && old.stream_mutes.is_empty() && old.message_previews_off.is_empty());
         assert!(old.stream_attenuation && old.stream_attenuation_strength == 50.0);
         assert!((old.audio().stream_attenuation - 0.5).abs() < 1e-6);
+        assert!(!old.nearfield && !old.audio().nearfield);
+        let both = VoicePrefs { deep_suppression: true, nearfield: true, ..Default::default() };
+        assert!(both.audio().nearfield && !both.audio().deep_suppression);
         prefs.reset();
         assert_eq!(prefs.input_volume, 100.0);
         assert_eq!(prefs.stream_attenuation_strength, 50.0);

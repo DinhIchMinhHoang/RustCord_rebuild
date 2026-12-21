@@ -47,6 +47,7 @@ mod jitter;
 mod mic;
 mod mic_sound;
 mod mixer;
+mod nearfield_stage;
 mod presentation;
 mod screen;
 mod settings;

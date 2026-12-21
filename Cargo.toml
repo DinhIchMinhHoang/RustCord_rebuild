@@ -1,13 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crates/deepfilternet", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
+members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
 # Everything but the Windows installer: `cargo run` at the root starts RustCord,
 # and `cargo build` builds only RustCord. build-installer.cmd builds the
 # installer by name (-p rustcord-setup), and --workspace still takes it in.
-default-members = ["crates/deepfilternet", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
+default-members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.4.50"
+version = "0.4.51"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
