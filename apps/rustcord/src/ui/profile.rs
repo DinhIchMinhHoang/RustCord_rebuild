@@ -230,7 +230,7 @@ fn with_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
 }
 
 /// "01:06", like Discord's song timer (hours only when needed).
-fn clock(ms: u64) -> String {
+pub(crate) fn clock(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)

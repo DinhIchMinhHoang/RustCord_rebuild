@@ -37,6 +37,7 @@ mod popups;
 mod media_viewer;
 pub mod process_viewer;
 mod profile;
+pub(crate) use profile::clock as elapsed_clock;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;
 pub mod profile_editor;
@@ -2460,13 +2461,21 @@ impl SubLine {
     }
 }
 
+fn tag_galley(painter: &egui::Painter, tag: &str, t: &Theme) -> std::sync::Arc<egui::Galley> {
+    painter.layout_no_wrap(tag.to_string(), bold_font(11.0), t.header_primary)
+}
+
+/// How wide [`paint_tag_chip`] will be.
+pub fn tag_chip_width(painter: &egui::Painter, tag: &str, badge: Option<&str>, t: &Theme) -> f32 {
+    4.0 + if badge.is_some() { 15.0 } else { 0.0 } + tag_galley(painter, tag, t).size().x + 5.0
+}
+
 /// A painted server tag chip (badge + tag) starting at `left` x, centred on
 /// `y`. Returns the chip's width.
 pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: &str, badge: Option<&str>, t: &Theme) -> f32 {
-    let font = bold_font(11.0);
-    let galley = painter.layout_no_wrap(tag.to_string(), font, t.header_primary);
+    let galley = tag_galley(painter, tag, t);
     let badge_w = if badge.is_some() { 15.0 } else { 0.0 };
-    let w = 4.0 + badge_w + galley.size().x + 5.0;
+    let w = tag_chip_width(painter, tag, badge, t);
     let rect = Rect::from_min_size(pos2(left, y - 9.0), vec2(w, 18.0));
     painter.rect_filled(rect, 4.0, crate::style::overlay(0.16));
     if let Some(b) = badge {

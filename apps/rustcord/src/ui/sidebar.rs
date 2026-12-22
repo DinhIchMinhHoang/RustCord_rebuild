@@ -564,6 +564,8 @@ struct RowExtras {
     marks_w: f32,
     /// A voice channel with a call going on: Discord's green speaker.
     live: bool,
+    /// How long that call has run, while people are in it.
+    call_secs: Option<u64>,
 }
 
 /// Room Rencord's marks take after a channel's name.
@@ -582,6 +584,8 @@ pub(super) struct RowRight {
     marks_w: f32,
     /// See [`RowExtras::live`].
     live: bool,
+    /// See [`RowExtras::call_secs`].
+    call_secs: Option<u64>,
 }
 
 struct RowOut {
@@ -602,7 +606,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8;
-    let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live };
+    let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live, call_secs: ex.call_secs };
     let (resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
@@ -679,7 +683,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
-    let reserve = if show_buttons {
+    let mut reserve = if show_buttons {
         right.buttons as f32 * 20.0 + 9.0
     } else if mentions > 0 {
         30.0
@@ -688,6 +692,16 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         4.0
     };
+    // The call's timer, left of the badge or pill; the hover buttons replace it.
+    if let Some(secs) = right.call_secs.filter(|_| !show_buttons) {
+        let time = ui.painter().layout_no_wrap(super::elapsed_clock(secs * 1000), crate::style::medium(12.0), t.text_muted);
+        let x = inner.right() - reserve.max(8.0) - time.size().x;
+        reserve = reserve.max(8.0) + time.size().x + 6.0;
+        ui.painter().galley(pos2(x, inner.center().y - time.size().y / 2.0), time, t.text_muted);
+        if ui.is_rect_visible(rect) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
+    }
     let name_x = inner.left() + 36.0;
     let marks = Rect::from_min_max(pos2(inner.right() - reserve - right.marks_w, inner.top()), pos2(inner.right() - reserve, inner.bottom()));
     let max_x = marks.left();
@@ -2226,6 +2240,10 @@ impl RustCord {
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
+                        call_secs: ch
+                            .filter(|_| occupied)
+                            .and_then(|c| self.store.voice_started_at(c))
+                            .map(|at| (chrono::Utc::now().timestamp() - at).max(0) as u64),
                     };
                     let mut out = channel_row_ex(ui, t, selected, unread, muted, mentions, glyph, name, ex);
                     // (A pinned channel isn't dragged: Discord's list doesn't move it either.)
@@ -2414,12 +2432,46 @@ impl RustCord {
                                 ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
                                 right = pill.left() - 4.0;
                             }
+                            // Then the game they're playing.
+                            if let Some(game) = self.store.activities_of(uid).iter().find(|a| a.kind == 0) {
+                                let url = game.large_image_url().or_else(|| {
+                                    let app = game.application_id?;
+                                    match self.apps.get(&app) {
+                                        Some(info) => info.icon_url(),
+                                        None => {
+                                            self.apps_wanted.borrow_mut().insert(app);
+                                            None
+                                        }
+                                    }
+                                });
+                                let at = Rect::from_min_size(pos2(right - 16.0, r.center().y - 8.0), vec2(16.0, 16.0));
+                                match url {
+                                    Some(url) if ui.is_rect_visible(at) => egui::Image::new(url).rounding(4.0).paint_at(ui, at),
+                                    Some(_) => {}
+                                    None => {
+                                        ui.painter().text(at.center(), Align2::CENTER_CENTER, super::SubLine::activity_icon(game), icon_font(14.0), t.interactive_normal);
+                                    }
+                                }
+                                ui.interact(at, egui::Id::new(("voice_game", id.0, uid.0)), Sense::hover()).on_hover_text(&game.name);
+                                right = at.left() - 4.0;
+                            }
                             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(right, row.bottom())));
                             let fg = if vresp.hovered() { t.interactive_hover } else { t.channel_default };
                             if uname.is_empty() {
                                 super::chat_placeholder::name_bar(ui, pos2(av.right() + 8.0, r.center().y), 72.0, t.text_normal);
                             } else {
-                                super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
+                                // Their server tag after the name, which is cut short for it.
+                                let x = av.right() + 8.0;
+                                let font = FontId::proportional(14.0);
+                                let tag = user.as_ref().and_then(|u| u.server_tag());
+                                let chip_w = tag.as_ref().map(|(tag, badge)| super::tag_chip_width(&p, tag, badge.as_deref(), t) + 4.0);
+                                // (No chip where it would leave the name no room.)
+                                let chip_w = chip_w.filter(|w| right - x - w >= 32.0);
+                                let name = super::elide_text_emoji(ui, &uname, &font, right - x - chip_w.unwrap_or(0.0));
+                                let drawn = super::paint_text_emoji(ui, &p, pos2(x, r.center().y), &name, font, fg);
+                                if let (Some(_), Some((tag, badge))) = (chip_w, tag) {
+                                    super::paint_tag_chip(ui, &p, drawn.right() + 4.0, r.center().y, &tag, badge.as_deref(), t);
+                                }
                             }
                             if flags.streaming && vresp.hovered() && self.member_drag.is_none() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));

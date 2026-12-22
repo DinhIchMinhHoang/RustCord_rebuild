@@ -457,8 +457,9 @@ pub struct Store {
     pub voice_status: HashMap<Id, HashMap<Id, (String, String)>>,
     /// Voice channels with a call going on (a start time), by server, from
     /// CHANNEL_INFO and VOICE_CHANNEL_START_TIME_UPDATE: their speaker icon
-    /// turns green, as in Discord.
-    pub voice_live: HashMap<Id, HashSet<Id>>,
+    /// turns green, as in Discord. The value is that start (unix seconds),
+    /// if the server's was readable and the channel hasn't emptied since.
+    pub voice_live: HashMap<Id, HashMap<Id, Option<i64>>>,
     /// Servers whose statuses and start times were asked for (gateway op 43)
     /// on this connection; READY, RESUMED and the server's GUILD_CREATE or
     /// GUILD_DELETE clear it, as in Discord.
@@ -1292,6 +1293,9 @@ impl Store {
             if let Some(g) = ch.guild_id.and_then(|g| self.guilds.get_mut(&g)) {
                 g.channels.retain(|c| *c != id);
             }
+            if let Some(live) = ch.guild_id.and_then(|g| self.voice_live.get_mut(&g)) {
+                live.remove(&id);
+            }
         }
         self.messages.remove(&id);
         self.left_thread(id);
@@ -2014,14 +2018,14 @@ impl Store {
     /// call start time in one server, replacing what was known there.
     pub fn channel_info(&mut self, d: &Value) {
         let Some(g) = Id::from_value(&d["guild_id"]) else { return };
-        let (mut status, mut live) = (HashMap::new(), HashSet::new());
+        let (mut status, mut live) = (HashMap::new(), HashMap::new());
         for c in d["channels"].as_array().into_iter().flatten() {
             let Some(id) = Id::from_value(&c["id"]) else { continue };
             if let Some(text) = c["status"].as_str().filter(|s| !s.is_empty()) {
                 status.insert(id, (text.to_string(), plain_voice_status(text)));
             }
             if !c["voice_start_time"].is_null() {
-                live.insert(id);
+                live.insert(id, unix_secs(&c["voice_start_time"]));
             }
         }
         self.voice_status.insert(g, status);
@@ -2045,7 +2049,7 @@ impl Store {
         if d["voice_start_time"].is_null() {
             live.remove(&id);
         } else {
-            live.insert(id);
+            live.insert(id, unix_secs(&d["voice_start_time"]));
         }
     }
 
@@ -2066,7 +2070,12 @@ impl Store {
 
     /// A voice channel has a call going on.
     pub fn voice_is_live(&self, c: &Channel) -> bool {
-        c.kind == channel_kind::GUILD_VOICE && c.guild_id.and_then(|g| self.voice_live.get(&g)).is_some_and(|l| l.contains(&c.id))
+        c.kind == channel_kind::GUILD_VOICE && c.guild_id.and_then(|g| self.voice_live.get(&g)).is_some_and(|l| l.contains_key(&c.id))
+    }
+
+    /// When the call in a voice channel began (unix seconds), if the server said.
+    pub fn voice_started_at(&self, c: &Channel) -> Option<i64> {
+        self.voice_live.get(&c.guild_id.filter(|_| c.kind == channel_kind::GUILD_VOICE)?)?.get(&c.id).copied().flatten()
     }
 
     /// Mark a channel read locally. Returns the message to ack, if it changed.
@@ -2685,6 +2694,11 @@ impl Store {
             list.retain(|u| *u != user);
             if list.is_empty() {
                 self.voice.remove(&channel);
+                // The next call's start time comes from the server.
+                let guild = self.channels.get(&channel).and_then(|c| c.guild_id);
+                if let Some(start) = guild.and_then(|g| self.voice_live.get_mut(&g)?.get_mut(&channel)) {
+                    *start = None;
+                }
             }
         }
         self.voice_flags.remove(&(channel, user));
@@ -3305,6 +3319,11 @@ fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, 
         }
         (false, None) => {}
     }
+}
+
+/// A timestamp sent as unix seconds or ISO 8601, as unix seconds.
+fn unix_secs(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t| t.timestamp()))
 }
 
 #[cfg(test)]
@@ -4008,6 +4027,34 @@ mod tests {
         // A new CHANNEL_INFO replaces that server's.
         store.channel_info(&json!({ "guild_id": "500", "channels": [] }));
         assert_eq!(store.voice_status_of(&voice(&store, 12)), None);
+    }
+
+    #[test]
+    fn voice_call_start_times_are_kept_and_cleared() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [{ "id": "11", "type": 2, "name": "Voice" }] }));
+        let c = store.channels[&Id(11)].clone();
+        store.channel_info(&json!({ "guild_id": "500", "channels": [{ "id": "11", "voice_start_time": 1_764_900_000 }] }));
+        assert_eq!(store.voice_started_at(&c), Some(1_764_900_000));
+        store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": "2025-12-05T02:00:00+00:00" }));
+        assert_eq!(store.voice_started_at(&c), Some(1_764_900_000));
+        // Emptied: the time goes.
+        store.voice_state_update(&json!({ "guild_id": "500", "user_id": "7", "channel_id": "11" }));
+        store.voice_state_update(&json!({ "guild_id": "500", "user_id": "7", "channel_id": null }));
+        assert_eq!(store.voice_started_at(&c), None);
+        // A start time nobody can read: a call, with no time made up.
+        store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": "soon" }));
+        assert!(store.voice_is_live(&c) && store.voice_started_at(&c).is_none());
+        store.voice_start_time_update(&json!({ "id": "11", "guild_id": "500", "voice_start_time": null }));
+        assert!(!store.voice_is_live(&c));
+    }
+
+    #[test]
+    fn voice_call_elapsed_format() {
+        use crate::ui::elapsed_clock;
+        assert_eq!(elapsed_clock(0), "00:00");
+        assert_eq!(elapsed_clock(754_000), "12:34");
+        assert_eq!(elapsed_clock(3_723_000), "1:02:03");
     }
 
     /// A muted server shows no unread dot, yet its unread channels can be marked read.
