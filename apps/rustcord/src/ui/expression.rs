@@ -130,11 +130,8 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
         x += w + 8.0;
         let resp = ui.interact(r, egui::Id::new(("expr_tab", label)), Sense::click());
         let on = tb == tab;
-        if on {
-            ui.painter().rect_filled(r, 8.0, t.bg_selected);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(r, 8.0, t.bg_hover);
-        }
+        let fill = if on { t.bg_selected } else if resp.hovered() { t.bg_hover } else { Color32::TRANSPARENT };
+        ui.painter().rect_filled(r, 8.0, super::motion::color(ui.ctx(), resp.id.with("fill"), fill, 0.12));
         let c = if on {
             t.header_primary
         } else if resp.hovered() {
@@ -142,6 +139,7 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
         } else {
             t.interactive_normal
         };
+        let c = super::motion::color(ui.ctx(), resp.id.with("ink"), c, 0.12);
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, bold_font(14.0), c);
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             out = Some(tb);
@@ -1023,9 +1021,12 @@ fn centred_note(ui: &Ui, t: &Theme, rect: Rect, text: &str) {
     ui.painter().text(rect.center_top() + vec2(0.0, 60.0), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
 }
 
-fn spinner_in(ui: &mut Ui, rect: Rect) {
-    let r = Rect::from_center_size(rect.center_top() + vec2(0.0, 60.0), vec2(28.0, 28.0));
-    ui.put(r, egui::Spinner::new().size(28.0));
+fn skeleton_in(ui: &mut Ui, rect: Rect) {
+    // Stand-in tiles: the picker's two columns of GIFs.
+    let ink = ui.visuals().text_color();
+    let mut wait = ui.new_child(UiBuilder::new().max_rect(rect));
+    let w = (rect.width() - 8.0) / 2.0;
+    super::chat_placeholder::tiles(&mut wait, ink, vec2(w, 110.0), 8.0, 6, 8.0);
 }
 
 /// Unicode emoji name ("thumbsup"), for Frequently Used.
@@ -1271,6 +1272,8 @@ impl RustCord {
                     let rects = panel_rects(full, true, tab != ExpressionTab::Gifs);
                     switch = tab_pills(ui, &t, rects.tabs, tab);
                     ui.painter().hline(full.x_range(), rects.body.top(), Stroke::new(1.0_f32, t.border_subtle));
+                    let body = egui::Id::new(("expr_body", std::mem::discriminant(&tab)));
+                    ui.multiply_opacity(super::motion::appear(ui.ctx(), body, 0.12, super::motion::EASE_OUT, true));
                     match tab {
                         ExpressionTab::Gifs => self.gif_tab(ui, &t, &rects, focus),
                         ExpressionTab::Stickers => self.sticker_tab(ui, &t, &rects, focus),
@@ -1362,7 +1365,7 @@ impl RustCord {
             let mut bui = ui.new_child(UiBuilder::new().max_rect(body));
             if page == GifPage::Favourites {
                 match favs {
-                    None if frecency_busy => spinner_in(&mut bui, body),
+                    None if frecency_busy => skeleton_in(&mut bui, body),
                     None => centred_note(ui, t, body, crate::i18n::tr("Couldn't load your favourite GIFs.")),
                     Some(f) => {
                         let q = p.favourites_search.trim().to_lowercase();
@@ -1382,7 +1385,7 @@ impl RustCord {
                 }
             } else if searching || page == GifPage::Trending {
                 match &g.results {
-                    None => spinner_in(&mut bui, body),
+                    None => skeleton_in(&mut bui, body),
                     Some(Err(e)) => centred_note(ui, t, body, e),
                     Some(Ok(list)) if list.is_empty() => centred_note(ui, t, body, crate::i18n::tr("No GIFs found. Try another search.")),
                     Some(Ok(list)) => {

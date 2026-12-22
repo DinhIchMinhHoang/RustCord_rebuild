@@ -142,7 +142,7 @@ fn search(commands: &AppCommands, query: &str) -> Vec<(usize, usize)> {
 /// The "Apps" submenu at `at`, as Discord web's (module 579245): a search
 /// box, your Frequently Used Commands (up to 5, with their apps' icons),
 /// then "Apps" with each app's commands in a submenu of its own; while
-/// searching, the matching commands alone. A spinner row while the lists
+/// searching, the matching commands alone. A skeleton row while the lists
 /// load; "No Commands Available" without any. Its areas go into `rects`;
 /// the clicked command comes back.
 pub(crate) fn apps_menu(ctx: &egui::Context, t: &Theme, id: egui::Id, at: Pos2, commands: &AppCommands, rects: &mut Vec<Rect>) -> Option<Value> {
@@ -156,7 +156,7 @@ pub(crate) fn apps_menu(ctx: &egui::Context, t: &Theme, id: egui::Id, at: Pos2, 
     let none = || Row::Item { glyph: None, label: "No Commands Available".into(), sub: None, act: usize::MAX, danger: false, enabled: false };
     let hits = if query.trim().is_empty() { Vec::new() } else { search(commands, &query) };
     let rows: Vec<Row<usize>> = if flat.is_empty() && commands.loading {
-        vec![Row::Item { glyph: None, label: "Loading…".into(), sub: None, act: usize::MAX, danger: false, enabled: false }]
+        vec![Row::Loading]
     } else if !query.trim().is_empty() {
         let mut rows = vec![search_row(), Row::Sep];
         if hits.is_empty() {

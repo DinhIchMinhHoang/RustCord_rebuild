@@ -243,16 +243,36 @@ fn drag_label(layer: &egui::Painter, t: &Theme, pos: egui::Pos2, label: String) 
 
 /// Red "N" mention badge in a list row (Discord's: no ring).
 pub fn mention_badge(ui: &Ui, anchor: egui::Pos2, count: u32) {
+    scaled_badge(ui, anchor, count, 1.0);
+}
+
+/// [`mention_badge`] growing in when a row seen without one gets a mention.
+fn popping_badge(ui: &Ui, row: egui::Id, anchor: egui::Pos2, count: u32) {
+    let id = row.with("badge_pop");
+    if count == 0 {
+        ui.data_mut(|d| d.insert_temp(id, f64::NAN));
+        return;
+    }
+    if ui.data(|d| d.get_temp::<f64>(id)).is_some_and(f64::is_nan) {
+        super::motion::start(ui.ctx(), id);
+    }
+    scaled_badge(ui, anchor, count, super::motion::timed(ui.ctx(), id, 0.15, super::motion::EASE_OUT));
+}
+
+/// The badge `k` of the way in (1: at rest).
+fn scaled_badge(ui: &Ui, anchor: egui::Pos2, count: u32, k: f32) {
     if count == 0 {
         return;
     }
     let text = if count > 99 { "99+".to_string() } else { count.to_string() };
     let galley = ui.painter().layout_no_wrap(text, bold_font(12.0), Color32::WHITE);
     let w = (galley.size().x + 8.0).max(16.0);
-    let r = Rect::from_center_size(anchor, vec2(w, 16.0));
+    let r = Rect::from_center_size(anchor, vec2(w, 16.0) * (0.5 + 0.5 * k));
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(k);
     // (In lists Discord's badge has no ring.)
-    ui.painter().rect_filled(r, 8.0, BADGE_RED);
-    ui.painter().galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
+    p.rect_filled(r, r.height() / 2.0, BADGE_RED);
+    p.galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
 /// Where a server dragged on the rail can land.
@@ -557,6 +577,10 @@ struct RowExtras {
     private: bool,
     can_invite: bool,
     can_edit: bool,
+    /// A voice or stage channel.
+    voice: bool,
+    /// Its text chat may be opened without joining.
+    can_chat: bool,
     /// A voice channel with a user limit: (people in it, the limit).
     users: Option<(usize, u32)>,
     /// Room kept after the name for Rencord marks (BetterNsfwTag's badge,
@@ -592,6 +616,7 @@ struct RowOut {
     resp: Response,
     invite: bool,
     edit: bool,
+    chat: bool,
     /// Where the marks go: after the name, before the mention badge, the
     /// user count or the hover buttons.
     marks: Rect,
@@ -605,18 +630,18 @@ fn hover_fade(ui: &Ui, resp: &Response, hovered: bool) -> f32 {
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
-    let buttons = ex.can_edit as u8 + ex.can_invite as u8;
+    let buttons = row_buttons(selected, &ex);
     let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live, call_secs: ex.call_secs };
     let (resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
-    let (mut invite, mut edit) = (false, false);
+    let (mut invite, mut edit, mut chat) = (false, false, false);
     let hovered = ui.rect_contains_pointer(r);
     if buttons > 0 && (hovered || selected) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
-        for (glyph, tip, which) in [(icon::SETTINGS, "Edit Channel", 1), (icon::INVITE, "Create Invite", 0)] {
-            if (which == 1 && !ex.can_edit) || (which == 0 && !ex.can_invite) {
+        for (glyph, tip, which) in [(icon::SETTINGS, "Edit Channel", 1), (icon::INVITE, "Create Invite", 0), (icon::MESSAGE, "Open Chat", 2)] {
+            if (which == 1 && !ex.can_edit) || (which == 0 && !ex.can_invite) || (which == 2 && !ex.can_chat) {
                 continue;
             }
             let b = Rect::from_center_size(pos2(x, inner.center().y), vec2(18.0, 18.0));
@@ -625,15 +650,47 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
             let c = if br.hovered() || selected { t.header_primary } else { t.interactive_normal };
             ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), c);
             if br.on_hover_text(crate::i18n::tr(tip)).clicked() {
-                if which == 1 {
-                    edit = true;
-                } else {
-                    invite = true;
+                match which {
+                    1 => edit = true,
+                    2 => chat = true,
+                    _ => invite = true,
                 }
             }
         }
     }
-    RowOut { resp, invite, edit, marks }
+    RowOut { resp, invite, edit, chat, marks }
+}
+
+/// The height of rows folding away: `h` when open (`k` 1), `floor` when shut.
+fn folded_height(h: f32, floor: f32, k: f32) -> f32 {
+    let floor = floor.min(h);
+    floor + (h - floor) * k
+}
+
+/// Lays `add` out `k` of the way open: cut off from below and, with no
+/// `floor` to stay at, faded. Nothing in it can be clicked meanwhile.
+fn folding(ui: &mut Ui, k: f32, floor: f32, add: impl FnOnce(&mut Ui)) {
+    if k >= 1.0 {
+        return add(ui);
+    }
+    let from = super::motion::mark(ui);
+    let mut builder = egui::UiBuilder::new();
+    builder.disabled = true;
+    let mut child = ui.new_child(builder);
+    add(&mut child);
+    let used = child.min_rect();
+    let shown = folded_height(used.height(), floor, k);
+    super::motion::clip_since(ui, from, Rect::everything_above(used.top() + shown), if floor > 0.0 { 1.0 } else { k });
+    ui.advance_cursor_after_rect(Rect::from_min_size(used.min, vec2(used.width(), shown)));
+}
+
+/// How many hover buttons a channel row has. The voice channel you're viewing
+/// has none, so they don't cover its call timer.
+fn row_buttons(selected: bool, ex: &RowExtras) -> u8 {
+    if ex.voice && selected {
+        return 0;
+    }
+    ex.can_edit as u8 + ex.can_invite as u8 + (ex.voice && ex.can_chat) as u8
 }
 
 /// A channel link. `right`: what its right end shows; the name is cut with
@@ -647,6 +704,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     let hovered = resp.hovered();
     let h = hover_fade(ui, &resp, hovered);
     let bg = if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) };
+    let bg = super::motion::color(ui.ctx(), resp.id.with("bg"), bg, 0.11);
     // Discord's channel link: 32 px tall, 8 px corners, a 20 px icon 8 px in,
     // the name at 36 px in 16 px medium, all in --channels-default.
     ui.painter().rect_filled(inner, 8.0, bg);
@@ -711,7 +769,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
         ui.painter()
             .rect_filled(Rect::from_center_size(pos2(rect.left(), rect.center().y), vec2(8.0, 8.0)), 4.0, t.header_primary);
     }
-    mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
+    popping_badge(ui, resp.id, pos2(inner.right() - 16.0, inner.center().y), mentions);
     if let Some(p) = users {
         p.paint(ui.painter(), t, pos2(inner.right() - 8.0, inner.center().y));
     }
@@ -779,8 +837,10 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
     super::a11y(&resp, egui::WidgetType::Button, name);
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let h = hover_fade(ui, &resp, resp.hovered());
-    if selected || h > 0.0 {
-        ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) });
+    let bg = if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) };
+    let bg = super::motion::color(ui.ctx(), resp.id.with("bg"), bg, 0.11);
+    if bg.a() > 0 {
+        ui.painter().rect_filled(inner, 8.0, bg);
     }
     // The spine: down from the row above, round the corner, into the row.
     let stroke = Stroke::new(2.0_f32, t.interactive_muted);
@@ -809,7 +869,7 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
     if unread && !selected && !muted {
         ui.painter().rect_filled(Rect::from_center_size(pos2(rect.left(), rect.center().y), vec2(8.0, 8.0)), 4.0, t.header_primary);
     }
-    mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
+    popping_badge(ui, resp.id, pos2(inner.right() - 16.0, inner.center().y), mentions);
     resp
 }
 
@@ -2067,6 +2127,15 @@ impl RustCord {
         self.api("chan-reorder", reqwest::Method::PATCH, format!("/guilds/{gid}/channels"), Some(serde_json::Value::Array(body)));
     }
 
+    /// How open a category is on screen (1 open, 0 folded), on the chevron's
+    /// timing. No category: open.
+    fn category_openness(&self, ctx: &egui::Context, cat: Option<Id>) -> f32 {
+        let Some(cat) = cat else { return 1.0 };
+        let collapsed = self.collapsed.contains(&cat);
+        let secs = if collapsed { 0.2 } else { 0.24 };
+        super::motion::eased(ctx, egui::Id::new(("category_open", cat.0)), f32::from(u8::from(!collapsed)), secs, [0.2, 0.0, 0.38, 0.9])
+    }
+
     fn guild_channels(&mut self, ui: &mut Ui, gid: Id, t: &Theme) {
         let mut rows = self.store.channel_rows(gid);
         // The thread that's open shows under its channel too, joined or not
@@ -2110,6 +2179,7 @@ impl RustCord {
         let page_open = self.guild_page_active();
         let can_invite = self.store.has_perm(gid, discord::model::permissions::CREATE_INSTANT_INVITE);
         let (mut invite, mut edit, mut create_in) = (None, None, None);
+        let mut open_chat = None;
         let mut hovered_channel = None;
         // Drag to move (with Manage Channels): where each row is, for the drop.
         let mut targets: Vec<(Rect, Id, bool)> = Vec::new();
@@ -2132,11 +2202,32 @@ impl RustCord {
             None => {}
         }
         for row in &rows {
-            match row {
+            // How open this row is: rows a folded category hides slide shut.
+            let k = match row {
+                ChannelRow::Thread { id, category, .. } if !(self.current_channel == Some(*id) && !page_open || self.store.is_unread(*id) || self.store.mentions(*id) > 0) => {
+                    self.category_openness(ui.ctx(), *category)
+                }
+                // A folded category still shows its voice channels with
+                // people in them, like Discord (their people as avatars).
+                ChannelRow::Channel { id, kind, parent, .. }
+                    if !(self.current_channel == Some(*id) && !page_open
+                        || self.store.is_unread(*id)
+                        || self.store.mentions(*id) > 0
+                        || channel_kind::is_voice(*kind) && self.store.voice.get(id).is_some_and(|v| !v.is_empty())) =>
+                {
+                    self.category_openness(ui.ctx(), *parent)
+                }
+                _ => 1.0,
+            };
+            if k <= 0.0 {
+                continue;
+            }
+            // (Half-shut rows take no drops.)
+            let (drops, voice_drops) = (targets.len(), voice_targets.len());
+            folding(ui, k, 0.0, |ui| match row {
                 ChannelRow::Category { id, name } => {
                     // Discord: 16 px above a 24 px row, 14 px medium in --channels-default.
                     ui.add_space(16.0);
-                    let collapsed = self.collapsed.contains(id);
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let resp = if can_manage { resp.interact(Sense::drag()) } else { resp };
@@ -2154,8 +2245,7 @@ impl RustCord {
                     let c = if muted { c.gamma_multiply(0.5) } else { c };
                     // Discord's refresh: the category name as written (no capitals
                     // forced), the chevron after it.
-                    let secs = if collapsed { 0.2 } else { 0.24 };
-                    let open = super::motion::eased(ui.ctx(), resp.id.with("open"), f32::from(u8::from(!collapsed)), secs, [0.2, 0.0, 0.38, 0.9]);
+                    let open = self.category_openness(ui.ctx(), Some(*id));
                     let painter = ui.painter_at(r.with_max_x(r.right() - 44.0));
                     let font = crate::style::medium(14.0);
                     let drawn = super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), name, font, c);
@@ -2191,13 +2281,10 @@ impl RustCord {
                     let painter = ui.painter_at(r.with_max_x(r.right() - 16.0));
                     super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), crate::i18n::tr("Pinned Channels"), crate::style::medium(14.0), t.channel_default);
                 }
-                ChannelRow::Thread { id, name, category, last } => {
+                ChannelRow::Thread { id, name, last, .. } => {
                     let selected = self.current_channel == Some(*id) && !page_open;
                     let unread = self.store.is_unread(*id);
                     let mentions = self.store.mentions(*id);
-                    if category.is_some_and(|p| self.collapsed.contains(&p)) && !selected && !unread && mentions == 0 {
-                        continue;
-                    }
                     let muted = self.store.channel_muted(*id);
                     let resp = thread_row(ui, t, selected, unread, muted, mentions, name, *last);
                     if resp.secondary_clicked() {
@@ -2211,13 +2298,7 @@ impl RustCord {
                     let selected = self.current_channel == Some(*id) && !page_open;
                     let unread = self.store.is_unread(*id);
                     let mentions = self.store.mentions(*id);
-                    // A folded category still shows its voice channels with
-                    // people in them, like Discord (their people as avatars).
-                    let folded = parent.is_some_and(|p| self.collapsed.contains(&p));
                     let occupied = channel_kind::is_voice(*kind) && self.store.voice.get(id).is_some_and(|v| !v.is_empty());
-                    if folded && !selected && !unread && mentions == 0 && !occupied {
-                        continue;
-                    }
                     let glyph = super::channel_icon(*kind);
                     let muted = self.store.channel_muted(*id);
                     let ch = self.store.channels.get(id);
@@ -2237,6 +2318,8 @@ impl RustCord {
                         private: ch.is_some_and(|c| self.store.is_private(c) || self.store.is_hidden(c)),
                         can_invite,
                         can_edit: can_manage,
+                        voice: channel_kind::is_voice(*kind),
+                        can_chat: channel_kind::is_voice(*kind) && ch.is_some_and(|c| self.store.can_open_voice_chat(c)),
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
@@ -2260,7 +2343,9 @@ impl RustCord {
                     if out.resp.secondary_clicked() {
                         channel_menu = out.resp.interact_pointer_pos().map(|p| (*id, p));
                     }
-                    if out.invite {
+                    if out.chat {
+                        open_chat = Some(*id);
+                    } else if out.invite {
                         invite = Some(*id);
                     } else if out.edit {
                         edit = Some(*id);
@@ -2344,7 +2429,9 @@ impl RustCord {
                         in_voice.sort_by_key(|u| !self.store.voice_flags_in(*id, *u).streaming);
                         // "Hide Names" (or a folded category): one row of
                         // avatars, six at most then "+N" (Discord's collapsedMax).
-                        if !in_voice.is_empty() && (folded || self.voice_names_hidden.contains(id)) {
+                        // While folding, the names shrink to that one row first.
+                        let open = self.category_openness(ui.ctx(), *parent);
+                        if !in_voice.is_empty() && (open <= 0.0 || self.voice_names_hidden.contains(id)) {
                             const MAX: usize = 6;
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
                             if let Some((area, _)) = voice_targets.last_mut() {
@@ -2379,9 +2466,11 @@ impl RustCord {
                                 let more = format!("+{}", in_voice.len() - shown);
                                 ui.painter().text(pos2(x + 2.0, r.center().y), Align2::LEFT_CENTER, more, crate::style::medium(14.0), t.text_muted);
                             }
-                            continue;
+                            return;
                         }
-                        for uid in in_voice {
+                        // (Not for those already there as the server opens.)
+                        let settled = super::motion::appear(ui.ctx(), egui::Id::new(("voice_list", gid.0)), 0.1, super::motion::EASE_OUT, true) >= 1.0;
+                        folding(ui, open, super::dense(32.0), |ui| for uid in in_voice {
                             let user = self.store.users.get(&uid).cloned();
                             let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
                             // (Empty until their name arrives: a stand-in bar meanwhile.)
@@ -2395,6 +2484,11 @@ impl RustCord {
                             if let Some((area, _)) = voice_targets.last_mut() {
                                 *area = area.union(r);
                             }
+                            // Someone joining fades in, sliding 4 px into place.
+                            let joined = super::motion::appear(ui.ctx(), egui::Id::new(("voice_row", id.0, uid.0)), 0.2, super::motion::EASE_OUT, settled && open >= 1.0);
+                            let opacity = ui.opacity();
+                            ui.multiply_opacity(joined);
+                            let r = r.translate(vec2(-4.0 * (1.0 - joined), 0.0));
                             let row = Rect::from_min_max(pos2(r.left() + 36.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
                             if vresp.hovered() {
                                 ui.painter().rect_filled(row, 4.0, t.bg_hover);
@@ -2486,9 +2580,14 @@ impl RustCord {
                                     voice_profile = Some((u, vresp.interact_pointer_pos().unwrap_or(row.center())));
                                 }
                             }
-                        }
+                            ui.set_opacity(opacity);
+                        });
                     }
                 }
+            });
+            if k < 1.0 {
+                targets.truncate(drops);
+                voice_targets.truncate(voice_drops);
             }
         }
         if let Some(id) = toggle {
@@ -2557,6 +2656,9 @@ impl RustCord {
         }
         if let Some(id) = edit {
             self.open_channel_settings(id);
+        }
+        if let Some(id) = open_chat {
+            self.channel_act(id, super::channel_menu::ChannelAct::OpenChat);
         }
         if let Some(cat) = create_in {
             self.server_dialog = Some(crate::features::ServerDialog::CreateChannel { guild: gid, parent: Some(cat), name: String::new(), kind: 0, private: false, category: false, clone: None });
@@ -3257,6 +3359,27 @@ impl RustCord {
         if let Some(at) = open_menu {
             self.toggle_account_menu(at);
         }
+    }
+}
+
+#[cfg(test)]
+mod row_button_tests {
+    use super::*;
+
+    #[test]
+    fn folding_rows_keep_their_floor() {
+        assert_eq!((folded_height(34.0, 0.0, 1.0), folded_height(34.0, 0.0, 0.5), folded_height(34.0, 0.0, 0.0)), (34.0, 17.0, 0.0));
+        assert_eq!((folded_height(96.0, 32.0, 0.0), folded_height(96.0, 32.0, 0.5)), (32.0, 64.0));
+        assert_eq!(folded_height(18.0, 32.0, 0.0), 18.0);
+    }
+
+    #[test]
+    fn the_viewed_voice_channel_has_no_hover_buttons() {
+        let ex = |voice| RowExtras { voice, can_edit: true, can_invite: true, can_chat: voice, ..Default::default() };
+        assert_eq!(row_buttons(true, &ex(true)), 0);
+        assert_eq!(row_buttons(false, &ex(true)), 3);
+        // Text channels keep theirs when selected.
+        assert_eq!(row_buttons(true, &ex(false)), 2);
     }
 }
 

@@ -367,7 +367,7 @@ impl RustCord {
         match self.standing() {
             None => {
                 ui.add_space(48.0);
-                ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(32.0).color(t.text_muted)));
+                super::chat_placeholder::text_rows(ui, 0x57a, t.text_normal, 5);
             }
             Some(Err(_)) => {
                 // Discord's red notice with its Retry button.

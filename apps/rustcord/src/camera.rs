@@ -354,6 +354,7 @@ impl RustCord {
         let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
         let strip_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max);
         let ctx = ui.ctx().clone();
+        // (A person without a picture is placed by `person_stage`.)
         let picture = if own { self.own_stream_texture(&ctx) } else { self.camera_picture(&ctx, user) };
         let Some(tex) = picture else {
             if own {
@@ -368,6 +369,7 @@ impl RustCord {
             self.camera.focused = None;
             return area;
         };
+        let stage = crate::ui::call::place_tile(&ctx, user, own, true, stage);
         let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
         let p = ui.painter_at(stage);
         p.rect_filled(stage, 12.0, Color32::BLACK);

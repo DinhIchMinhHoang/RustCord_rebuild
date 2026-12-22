@@ -793,8 +793,10 @@ impl RustCord {
                         let open = *which == tab;
                         let label = if *which == Tab::Reminders && overdue > 0 { crate::i18n::trf("Reminders ({count})", &[("count", &overdue)]) } else { crate::i18n::tr(label).to_string() };
                         let color = if open { brand } else if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        let color = super::motion::color(ui.ctx(), resp.id.with("ink"), color, 0.12);
                         ui.painter().text(pos2(r.center().x, r.top() + 9.0), Align2::CENTER_CENTER, label, bold_font(14.0), color);
-                        if open {
+                        let brand = super::motion::color(ui.ctx(), resp.id.with("line"), if open { brand } else { Color32::TRANSPARENT }, 0.12);
+                        if brand.a() > 0 {
                             ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.right_bottom()), egui::Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 }, brand);
                         }
                         if resp.clicked() && !open {
@@ -805,6 +807,8 @@ impl RustCord {
                     let out = ScrollArea::vertical().id_salt(("inbox_scroll", tab_index(tab))).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
                         Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 }).show(ui, |ui| {
                             ui.set_width(528.0);
+                            let body = egui::Id::new(("inbox_body", tab_index(tab)));
+                            ui.multiply_opacity(super::motion::appear(ui.ctx(), body, 0.12, super::motion::EASE_OUT, true));
                             match tab {
                                 Tab::Unreads => self.unreads_body(ui, &t, shift, &mut todo, &mut actions),
                                 Tab::Mentions => self.mentions_body(ui, &t, &mut todo, &mut actions),

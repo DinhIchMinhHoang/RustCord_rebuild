@@ -243,7 +243,7 @@ impl RustCord {
                 return;
             }
             None => {
-                ui.spinner();
+                crate::ui::chat_placeholder::text_rows(ui, 0x7013, t.text_normal, 4);
                 if !self.api_busy(&tag) {
                     acts.push(Act::Refetch(tag, path));
                 }

@@ -1,6 +1,6 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
-mod call;
+pub(crate) mod call;
 mod chat;
 mod chat_placeholder;
 pub mod emoji_frecency;
@@ -506,14 +506,14 @@ impl RustCord {
                 .exact_width(420.0)
                 .resizable(false)
                 .frame(Frame::none().fill(t.bg_primary))
-                .show(ctx, |ui| self.search_panel(ui));
+                .show(ctx, |ui| arriving(ui, "search", |ui| self.search_panel(ui)));
             self.search_filters_ui(ctx);
         } else if self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
             SidePanel::right("new_thread")
                 .exact_width(420.0)
                 .resizable(false)
                 .frame(Frame::none().fill(t.bg_primary))
-                .show(ctx, |ui| self.new_thread_panel(ui));
+                .show(ctx, |ui| arriving(ui, "new_thread", |ui| self.new_thread_panel(ui)));
         } else if let Some(th) = self.split_thread().filter(|_| !guild_page) {
             // "Open threads in split view": the thread beside its channel, as
             // in Discord: 450 px at least, leaving the channel 315.
@@ -525,11 +525,13 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.bg_primary))
                 .show(ctx, |ui| {
-                    let r = ui.max_rect();
-                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
-                    if self.voice_chat_panel(ui, th) {
-                        self.thread_panel = None;
-                    }
+                    arriving(ui, "thread_split", |ui| {
+                        let r = ui.max_rect();
+                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        if self.voice_chat_panel(ui, th) {
+                            self.thread_panel = None;
+                        }
+                    });
                 });
         }
         self.perf.add("right panel", start);
@@ -538,6 +540,10 @@ impl RustCord {
             .frame(Frame::none().fill(fill(t.bg_primary)))
             .show(ctx, |ui| {
                 paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                // A switched-to page fades up; not when the keyboard switched it.
+                let pointer = !ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+                let page = egui::Id::new(("page_in", self.current_guild, self.current_channel, guild_page, application.is_some()));
+                ui.multiply_opacity(0.6 + 0.4 * motion::appear(ctx, page, 0.1, motion::EASE_OUT, pointer));
                 if let Some(g) = onboarding {
                     self.onboarding_page_ui(ui, g)
                 } else if let Some(g) = application {
@@ -549,7 +555,13 @@ impl RustCord {
                     // would show the chat onboarding holds back.)
                     self.onboarding_blocked_ui(ui, g)
                 } else if self.showing_call_view() {
-                    self.call_view_ui(ui)
+                    let from = motion::mark(ui);
+                    let in_it = self.voice.as_ref().is_some_and(|v| self.current_channel == Some(v.channel));
+                    self.call_view_ui(ui);
+                    // (Not on the frame you left: that one must not be kept.)
+                    if in_it && self.voice.is_some() {
+                        motion::keep(ui, from);
+                    }
                 } else {
                     self.chat_ui(ui)
                 }
@@ -692,10 +704,12 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
-                    side_surface(&ctx, ui, &t);
-                    let r = ui.max_rect();
-                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
-                    self.mod_view_ui(ui);
+                    arriving(ui, "mod_view", |ui| {
+                        side_surface(&ctx, ui, &t);
+                        let r = ui.max_rect();
+                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        self.mod_view_ui(ui);
+                    });
                 });
         } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members || closing) {
             SidePanel::right("group_members")
@@ -741,8 +755,10 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
-                    side_surface(&ctx, ui, &t);
-                    self.dm_profile_panel(ui, &user)
+                    arriving(ui, "dm_profile", |ui| {
+                        side_surface(&ctx, ui, &t);
+                        self.dm_profile_panel(ui, &user)
+                    })
                 });
         }
     }
@@ -863,6 +879,13 @@ fn slid_in<R>(ui: &mut Ui, dx: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let r = add(&mut inner);
     ui.advance_cursor_after_rect(full);
     r
+}
+
+/// A side panel's contents sliding in from the right as it opens.
+fn arriving<R>(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let k = motion::appear(ui.ctx(), egui::Id::new(("panel_in", name)), 0.25, motion::STANDARD, true);
+    let dx = ui.max_rect().width() * (1.0 - k);
+    slid_in(ui, dx, add)
 }
 
 /// A title bar button's glyph (`cmd` 0 close, 1 maximize or restore, 2
@@ -2492,7 +2515,24 @@ pub fn paint_tag_chip(ui: &Ui, painter: &egui::Painter, left: f32, y: f32, tag: 
 pub fn paint_avatar(ui: &Ui, rect: Rect, url: Option<String>, name: &str) {
     let r = rect.width() / 2.0;
     match url {
-        Some(url) => egui::Image::new(url).texture_options(SMOOTH).rounding(r).paint_at(ui, rect),
+        Some(url) => {
+            // Grey until it's here, then faded in.
+            let fade = egui::Id::new(("avatar_in", &url));
+            let img = egui::Image::new(url).texture_options(SMOOTH).rounding(r);
+            let waiting = motion::enabled() && matches!(img.load_for_size(ui.ctx(), rect.size()), Ok(egui::load::TexturePoll::Pending { .. }));
+            let a = if waiting {
+                ui.ctx().data_mut(|d| d.insert_temp(fade, f64::NAN));
+                0.0
+            } else {
+                media_fade_in(ui, fade)
+            };
+            if a < 1.0 {
+                ui.painter().circle_filled(rect.center(), r, crate::style::overlay(0.06));
+            }
+            if !waiting {
+                img.tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, rect);
+            }
+        }
         None => {
             ui.painter().circle_filled(rect.center(), r, color_for(name));
             let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();

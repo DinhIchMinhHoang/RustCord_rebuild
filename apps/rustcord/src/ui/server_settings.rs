@@ -3655,9 +3655,11 @@ fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize
             let w = ui.painter().layout_no_wrap(tr(name).to_string(), bold_font(15.0), t.header_primary).size().x;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
             let color = if on || resp.hovered() { t.header_primary } else { t.interactive_normal };
+            let color = super::motion::color(ui.ctx(), resp.id.with("ink"), color, 0.12);
             ui.painter().text(pos2(r.left(), r.center().y - 2.0), Align2::LEFT_CENTER, tr(name), bold_font(15.0), color);
-            if on {
-                ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max), 1.0, t.accent);
+            let line = super::motion::color(ui.ctx(), resp.id.with("line"), if on { t.accent } else { Color32::TRANSPARENT }, 0.12);
+            if line.a() > 0 {
+                ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max), 1.0, line);
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
                 picked = Some(i);
@@ -3665,6 +3667,9 @@ fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize
         }
     });
     ui.painter().hline(ui.max_rect().x_range(), top + 34.0, Stroke::new(1.0_f32, t.border_subtle));
+    // What the caller lays out under the tabs fades in with each switch.
+    let body = egui::Id::new(("tabs_body", names, selected));
+    ui.multiply_opacity(super::motion::appear(ui.ctx(), body, 0.12, super::motion::EASE_OUT, true));
     picked
 }
 

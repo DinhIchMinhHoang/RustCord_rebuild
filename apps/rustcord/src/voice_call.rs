@@ -275,8 +275,6 @@ pub struct VoicePrefs {
     pub message_previews_off: HashSet<u64>,
     /// "Don't ask again" ticked in the "Are you sure?" that hiding your own camera asks.
     pub skip_hide_own_video_alert: bool,
-    /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
-    pub hide_stream_info: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -360,7 +358,6 @@ impl Default for VoicePrefs {
             show_non_video: true,
             message_previews_off: Default::default(),
             skip_hide_own_video_alert: false,
-            hide_stream_info: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
@@ -1275,6 +1272,8 @@ impl RustCord {
         self.camera_when_connected = None;
         self.end_streams();
         let Some(v) = self.voice.take() else { return };
+        // The call's picture fades; the connection is already on its way down.
+        crate::ui::motion::release(&self.ctx);
         self.voice_warning_watch();
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             return;

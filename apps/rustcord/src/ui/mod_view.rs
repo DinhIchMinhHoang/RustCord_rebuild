@@ -915,9 +915,7 @@ impl RustCord {
         let Some(v) = self.moderation.view.as_ref() else { return };
         let log = match &v.audit {
             None => {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-                ui.painter().rect_filled(r, 8.0, t.bg_tertiary);
-                egui::Spinner::new().size(20.0).paint_at(ui, Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
+                crate::ui::chat_placeholder::text_rows(ui, g.0, t.text_normal, 2);
                 return;
             }
             Some(Err(_)) => {

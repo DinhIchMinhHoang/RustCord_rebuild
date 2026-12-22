@@ -1880,11 +1880,14 @@ impl RustCord {
                     let start = m.page * m.per_page;
                     let page_rows: Vec<MemberRow> = m.rows.iter().skip(start).take(m.per_page).cloned().collect();
                     if page_rows.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(vec2(full, 120.0), Sense::hover());
-                        if m.loading || m.retry_at.is_some() {
-                            let text = crate::i18n::tr(if m.retry_at.is_some() { "Discord is still indexing this server's members…" } else { "Loading members…" });
+                        if m.loading && m.retry_at.is_none() {
+                            super::chat_placeholder::text_rows(ui, 0x3e3b, t.text_normal, 4);
+                        } else if m.retry_at.is_some() {
+                            let (r, _) = ui.allocate_exact_size(vec2(full, 120.0), Sense::hover());
+                            let text = crate::i18n::tr("Discord is still indexing this server's members…");
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                         } else {
+                            let (r, _) = ui.allocate_exact_size(vec2(full, 120.0), Sense::hover());
                             let text = crate::i18n::tr(if m.query.is_empty() { "No members to show." } else { "No members match that search." });
                             ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, bold_font(15.0), t.header_primary);
                             ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::tr("Search by username, display name or user ID."), FontId::proportional(13.0), t.text_muted);
@@ -2520,8 +2523,7 @@ impl RustCord {
                             ui.add_space(12.0);
                             match &pop.interested {
                                 None => {
-                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 120.0), Sense::hover());
-                                    ui.put(Rect::from_center_size(r.center(), vec2(24.0, 24.0)), egui::Spinner::new());
+                                    super::chat_placeholder::text_rows(ui, 0xe7e, t.text_normal, 4);
                                 }
                                 Some(Err(_)) => {
                                     let text = crate::i18n::tr("We are having problems looking up who is interested in this event. Please try again later.");

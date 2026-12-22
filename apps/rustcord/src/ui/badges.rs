@@ -602,7 +602,9 @@ impl RustCord {
             };
             match &all {
                 None => {
-                    ui.put(Rect::from_min_size(pos2(x0, y), vec2(216.0, 32.0)), egui::Spinner::new());
+                    let at = Rect::from_min_size(pos2(x0, y), vec2(216.0, 104.0));
+                    let mut wait = ui.new_child(egui::UiBuilder::new().max_rect(at));
+                    super::chat_placeholder::tiles(&mut wait, t.text_normal, vec2(48.0, 48.0), 8.0, 8, 8.0);
                 }
                 Some(_) => {
                     let bottom = grid(ui, &owned, y);

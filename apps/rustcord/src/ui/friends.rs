@@ -108,6 +108,8 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
         Pill::Brand => (if hovered { t.accent_hover() } else { t.accent }, Color32::WHITE),
         Pill::BrandSelected => (t.accent_alpha(40), t.accent_text()),
     };
+    let fill = super::motion::color(ui.ctx(), resp.id.with("fill"), fill, 0.12);
+    let fg = super::motion::color(ui.ctx(), resp.id.with("ink"), fg, 0.12);
     ui.painter().rect_filled(rect, 8.0, fill);
     let text_w = galley.size().x;
     ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, fg);
@@ -359,6 +361,8 @@ impl RustCord {
                 });
         }
 
+        let body = egui::Id::new(("friends_body", std::mem::discriminant(&self.friends_tab)));
+        ui.multiply_opacity(super::motion::appear(ui.ctx(), body, 0.12, super::motion::EASE_OUT, true));
         if self.friends_tab == FriendsTab::AddFriend {
             self.add_friend_ui(ui);
             self.apply_friend_action(action);

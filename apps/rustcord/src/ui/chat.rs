@@ -1733,7 +1733,13 @@ impl RustCord {
                 .show_separator_line(false)
                 .exact_height(height)
                 .frame(Frame::none().fill(Color32::BLACK))
-                .show_inside(ui, |ui| self.dm_call_panel(ui, ch));
+                .show_inside(ui, |ui| {
+                    let from = super::motion::mark(ui);
+                    self.dm_call_panel(ui, ch);
+                    if self.voice.as_ref().is_some_and(|v| v.channel == ch) {
+                        super::motion::keep(ui, from);
+                    }
+                });
         }
 
         // Forum and media channels: their posts.

@@ -216,6 +216,83 @@ pub fn eased(ctx: &egui::Context, id: egui::Id, target: f32, secs: f32, c: Curve
     value
 }
 
+/// How far something that wasn't drawn last frame has arrived, 0 to 1 in
+/// `secs`. Call it each frame it shows. Not `fresh`: it's simply there.
+pub fn appear(ctx: &egui::Context, id: egui::Id, secs: f32, c: Curve, fresh: bool) -> f32 {
+    if !enabled() {
+        return 1.0;
+    }
+    let (pass, now) = (ctx.cumulative_pass_nr(), ctx.input(|i| i.time));
+    let since = match ctx.data(|d| d.get_temp::<(u64, f64)>(id)) {
+        Some((last, since)) if pass <= last + 1 => since,
+        _ if fresh => now,
+        _ => f64::NEG_INFINITY,
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (pass, since)));
+    let x = (now - since) as f32 / secs;
+    if x >= 1.0 {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    curve(c, x)
+}
+
+#[derive(Clone, Copy)]
+struct Move {
+    pass: u64,
+    screen: Rect,
+    from: Rect,
+    to: Rect,
+    since: f64,
+}
+
+impl Move {
+    fn at(&self, now: f64) -> (Rect, bool) {
+        let x = (now - self.since) as f32 / 0.2;
+        if self.from == self.to || x >= 1.0 {
+            return (self.to, false);
+        }
+        let t = curve(STANDARD, x);
+        (Rect::from_min_max(self.from.min + (self.to.min - self.from.min) * t, self.from.max + (self.to.max - self.from.max) * t), true)
+    }
+}
+
+/// The rect kept under `id` on its way to `to`: from where it was last frame,
+/// or from `from` when given. A window resize snaps.
+pub fn moved(ctx: &egui::Context, id: egui::Id, to: Rect, from: Option<Rect>) -> Rect {
+    let (pass, now, screen) = (ctx.cumulative_pass_nr(), ctx.input(|i| i.time), ctx.screen_rect());
+    let old = ctx.data(|d| d.get_temp::<Move>(id)).filter(|m| pass <= m.pass + 1 && m.screen == screen);
+    let m = match (from, old) {
+        (None, Some(m)) if m.to == to => Move { pass, ..m },
+        (None, Some(m)) => Move { pass, screen, from: m.at(now).0, to, since: now },
+        _ => Move { pass, screen, from: from.unwrap_or(to), to, since: now },
+    };
+    ctx.data_mut(|d| d.insert_temp(id, m));
+    if !enabled() {
+        return to;
+    }
+    let (rect, moving) = m.at(now);
+    if moving {
+        ctx.request_repaint();
+    }
+    rect
+}
+
+/// Where [`moved`] last had `id`, if that was this frame or the last, and how
+/// many frames ago (0 or 1).
+pub fn drawn(ctx: &egui::Context, id: egui::Id) -> Option<(Rect, u64)> {
+    let pass = ctx.cumulative_pass_nr();
+    let m = ctx.data(|d| d.get_temp::<Move>(id)).filter(|m| pass <= m.pass + 1)?;
+    Some((m.at(ctx.input(|i| i.time)).0, pass - m.pass))
+}
+
+/// [`eased`] for a colour: hover and selection fills.
+pub fn color(ctx: &egui::Context, id: egui::Id, to: Color32, secs: f32) -> Color32 {
+    let to = to.to_array();
+    let [r, g, b, a] = std::array::from_fn(|i| eased(ctx, id.with(i), f32::from(to[i]), secs, EASE_OUT).round() as u8);
+    Color32::from_rgba_premultiplied(r, g, b, a)
+}
+
 /// How a floating layer arrives and leaves.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Motion {
@@ -375,6 +452,8 @@ struct Ghost {
 
 #[derive(Default)]
 struct State {
+    /// The picture [`keep`] last took: its layer, shapes and frame.
+    kept: Option<(LayerId, Vec<ClippedShape>, u64)>,
     open: HashMap<LayerId, Open>,
     ghosts: Vec<Ghost>,
     /// This frame's [`tag`]s.
@@ -413,6 +492,48 @@ fn faded(c: Color32, alpha: f32) -> Color32 {
     } else {
         c.gamma_multiply(alpha)
     }
+}
+
+/// How far `ui`'s layer has painted: a mark for [`clip_since`] and [`keep`].
+pub fn mark(ui: &egui::Ui) -> ShapeIdx {
+    ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
+}
+
+/// Cuts what `ui`'s layer painted since `from` to `clip`, at `alpha`.
+pub fn clip_since(ui: &egui::Ui, from: ShapeIdx, clip: Rect, alpha: f32) {
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in from.0..list.next_idx().0 {
+            list.mutate_shape(ShapeIdx(i), |c| {
+                c.clip_rect = c.clip_rect.intersect(clip);
+                fade(&mut c.shape, alpha);
+            });
+        }
+    });
+}
+
+/// Remembers what `ui`'s layer painted since `from`, for [`release`].
+pub fn keep(ui: &egui::Ui, from: ShapeIdx) {
+    if !enabled() {
+        return;
+    }
+    let (layer, pass) = (ui.layer_id(), ui.ctx().cumulative_pass_nr());
+    let shapes: Vec<ClippedShape> = ui.ctx().graphics_mut(|g| g.entry(layer).all_entries().skip(from.0).cloned().collect());
+    STATE.with(|s| s.borrow_mut().kept = (shapes.len() <= MAX_KEPT).then_some((layer, shapes, pass)));
+}
+
+/// What [`keep`] last saw, if it was still on screen, fades out over whatever
+/// is painted there now.
+pub fn release(ctx: &egui::Context) {
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let Some((layer, shapes, _)) = s.kept.take().filter(|k| enabled() && pass <= k.2 + 1) else { return };
+        let run = Run::Timed { secs_in: 0.2, secs_out: 0.2, curve_in: EASE_OUT, curve_out: EASE_OUT };
+        let spec = Spec { run, scale: 1.0, slide: Vec2::ZERO, fade_in: true, shrink_out: false };
+        s.ghosts.push(Ghost { layer, spec, rect: Rect::ZERO, since: now, from: (1.0, 0.0), shapes });
+    });
+    ctx.request_repaint();
 }
 
 /// Run once per frame, after everything is drawn.

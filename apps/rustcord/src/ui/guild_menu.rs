@@ -130,6 +130,8 @@ pub(super) enum Row<A = GuildAct> {
     /// An app's command: its app's icon (`image`), the name, and Discord's
     /// send arrow at the end.
     Command { image: Option<String>, label: String, act: A },
+    /// Rows still on their way: a skeleton bar.
+    Loading,
     Sep,
 }
 
@@ -1266,6 +1268,15 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
             for (i, row) in rows.iter().enumerate() {
                 match row {
                     Row::Sep => super::ctx_separator(ui, t),
+                    Row::Loading => {
+                        let size = vec2(ui.available_width() - 16.0, 12.0);
+                        let row = ui.horizontal(|ui| {
+                            ui.set_height(super::dense(32.0));
+                            ui.add_space(8.0);
+                            super::chat_placeholder::block(ui, size, t.text_normal, 6.0);
+                        });
+                        super::a11y(&row.response, egui::WidgetType::Label, "Loading");
+                    }
                     Row::Search { id, hint } => {
                         // A 32 px box, 8 px padding, the magnifier at the end.
                         // (The pass number is read outside `data`: the context is
@@ -1405,6 +1416,7 @@ fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
             Row::Label(label) => text(label),
             Row::Command { image, label, .. } => text(label) + 28.0 + if image.is_some() { 28.0 } else { 0.0 },
             Row::Search { .. } => 200.0,
+            Row::Loading => 120.0,
             Row::Sep => 0.0,
         })
         .fold(0.0, f32::max);

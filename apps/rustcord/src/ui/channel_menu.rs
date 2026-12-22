@@ -188,7 +188,7 @@ impl RustCord {
             if has(1 << 20) && !in_it && self.account_proto.join_sound(guild).or_else(|| self.account_proto.join_sound(Id(0))).is_some() {
                 voice_rows.push(item(None, crate::i18n::tr("Join Without Entrance Sound"), ChannelAct::JoinQuiet));
             }
-            if has(1 << 20) {
+            if self.store.can_open_voice_chat(c) {
                 voice_rows.push(item(None, crate::i18n::tr("Open Chat"), ChannelAct::OpenChat));
             }
             voice_rows.push(Row::Check { glyph: None, label: crate::i18n::tr("Hide Names").into(), on: self.voice_names_hidden.contains(&ch), act: ChannelAct::HideNames });
@@ -404,7 +404,7 @@ impl RustCord {
     }
 
     /// Do what a channel menu row asked.
-    fn channel_act(&mut self, ch: Id, act: ChannelAct) {
+    pub(super) fn channel_act(&mut self, ch: Id, act: ChannelAct) {
         let Some(c) = self.store.channels.get(&ch) else { return };
         let (guild, parent, kind) = (c.guild_id, c.parent_id, c.kind);
         let category = kind == channel_kind::GUILD_CATEGORY;

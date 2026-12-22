@@ -1536,6 +1536,14 @@ impl Store {
         })
     }
 
+    /// Whether a voice channel's text chat opens without joining the call:
+    /// you can see the channel and, as on Discord, have Connect. Unknown
+    /// permissions err on yes.
+    pub fn can_open_voice_chat(&self, ch: &Channel) -> bool {
+        const CONNECT: u64 = 1 << 20;
+        !self.is_hidden(ch) && self.channel_perms(ch).is_none_or(|p| p & CONNECT != 0)
+    }
+
     /// Whether you may add new reactions in a channel (Discord's
     /// `disableReactionCreates`, web module 707985): in DMs and group DMs
     /// (not Discord's own system DM) and where you have Add Reactions; never
@@ -4181,6 +4189,26 @@ mod tests {
         }));
         assert_eq!(store.guild_mentions(Id(500)), 4, "general 1, voice 1, the muted channel's 2");
         assert_eq!(store.badge_mentions(), 6, "the server's 4 and the DM's 2");
+    }
+
+    #[test]
+    fn voice_chat_opens_only_where_you_can_see_and_connect() {
+        let mut store = Store::default();
+        let (view, connect) = (permissions::VIEW_CHANNEL, 1u64 << 20);
+        let deny = |bits: u64| json!([{ "id": "500", "type": 0, "allow": "0", "deny": bits.to_string() }]);
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{ "id": "500", "properties": { "name": "S", "owner_id": "2" }, "roles": [{ "id": "500", "name": "@everyone", "permissions": (view | connect).to_string(), "position": 0 }], "channels": [
+                { "id": "10", "type": 2, "name": "open" },
+                { "id": "11", "type": 2, "name": "locked", "permission_overwrites": deny(connect) },
+                { "id": "12", "type": 2, "name": "hidden", "permission_overwrites": deny(view) },
+            ] }],
+            "merged_members": [[{ "user_id": "1", "roles": [] }]],
+        }));
+        let can = |id: u64| store.can_open_voice_chat(&store.channels[&Id(id)]);
+        assert!(can(10));
+        assert!(!can(11));
+        assert!(!can(12));
     }
 
     #[test]

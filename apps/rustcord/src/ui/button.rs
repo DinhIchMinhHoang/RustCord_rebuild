@@ -289,6 +289,8 @@ impl<'a> Button<'a> {
                 0
             };
             let (fill, edge, label) = self.look.colors(t, state);
+            let ease = |n: u8, c: Color32| super::motion::color(ui.ctx(), resp.id.with(("hover", n)), c, 0.11);
+            let (fill, edge, label) = (ease(0, fill), ease(1, edge), ease(2, label));
             let (fill, edge, label) = if self.enabled { (fill, edge, label) } else { (fill.gamma_multiply(0.5), edge.gamma_multiply(0.5), label.gamma_multiply(0.5)) };
             paint(ui.painter(), rect, self.size, fill, edge);
             if self.loading {
@@ -377,8 +379,10 @@ pub fn text_button(ui: &mut Ui, label: &str, size: f32, color: Color32) -> Respo
     super::a11y(&resp, egui::WidgetType::Button, text);
     let enabled = resp.enabled();
     let color = if enabled { color } else { color.gamma_multiply(0.5) };
-    if enabled && resp.hovered() {
-        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, color));
+    let line = if enabled && resp.hovered() { color } else { Color32::TRANSPARENT };
+    let line = super::motion::color(ui.ctx(), resp.id.with("line"), line, 0.11);
+    if line.a() > 0 {
+        ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, line));
     }
     ui.painter().galley(rect.min, g, color);
     if enabled {
@@ -407,10 +411,12 @@ pub fn icon_button(ui: &mut Ui, t: &Theme, glyph: &str, size: Size, name: &str) 
         } else {
             Color32::TRANSPARENT
         };
+        let fill = super::motion::color(ui.ctx(), resp.id.with("fill"), fill, 0.11);
         if fill.a() > 0 {
             ui.painter().rect_filled(rect, size.rounding(), fill);
         }
         let color = if live && resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+        let color = super::motion::color(ui.ctx(), resp.id.with("ink"), color, 0.11);
         super::paint_icon(ui.painter(), Rect::from_center_size(rect.center(), vec2(size.icon(), size.icon())), glyph, color);
     }
     if resp.enabled() {
@@ -430,8 +436,10 @@ pub fn notice_button(ui: &mut Ui, label: &str, fg: Color32, hover: Color32) -> R
     let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 22.0).round(), 24.0), Sense::click());
     super::a11y(&resp, egui::WidgetType::Button, text);
     let p = ui.painter();
-    if resp.hovered() {
-        p.rect_filled(rect, 3.0, hover);
+    let fill = if resp.hovered() { hover } else { Color32::TRANSPARENT };
+    let fill = super::motion::color(ui.ctx(), resp.id.with("fill"), fill, 0.11);
+    if fill.a() > 0 {
+        p.rect_filled(rect, 3.0, fill);
     }
     p.rect_stroke(rect.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
     p.galley(rect.center() - g.size() / 2.0, g, fg);

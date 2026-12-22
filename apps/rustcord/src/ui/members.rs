@@ -327,7 +327,7 @@ impl RustCord {
                                     ui.add_space(24.0);
                                     ui.vertical_centered(|ui| {
                                         if loading {
-                                            ui.add(egui::Spinner::new().size(32.0).color(t.text_muted));
+                                            super::chat_placeholder::post_cards(ui, ch.0, 3, t.text_normal, t.border_subtle);
                                             return;
                                         }
                                         ui.label(bold(crate::i18n::tr("There are no threads.")).size(16.0).color(t.header_primary));

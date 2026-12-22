@@ -730,7 +730,7 @@ fn guide_ui(ui: &mut Ui, t: &Theme, store: &Store, gid: Id, guide: &Guide, progr
                 }
             }
             Some(Err(e)) => action = failed(ui, t, e),
-            None => { ui.spinner(); }
+            None => super::chat_placeholder::text_rows(ui, 0x0b0a, t.text_normal, 3),
         }
     }
     let mut resources = false;
@@ -793,13 +793,13 @@ impl RustCord {
                         match state.questions.get(&gid) {
                             Some(Ok(q)) => customize(ui, t, &self.store, gid, q),
                             Some(Err(e)) => failed(ui, t, e),
-                            None => { ui.spinner(); None }
+                            None => { super::chat_placeholder::text_rows(ui, 0x0b0b, t.text_normal, 6); None }
                         }
                     } else {
                         match state.guides.get(&gid) {
                             Some(Ok(g)) => guide_ui(ui, t, &self.store, gid, g, state.progress.get(&gid)),
                             Some(Err(e)) => failed(ui, t, e),
-                            None => { ui.spinner(); None }
+                            None => { super::chat_placeholder::text_rows(ui, 0x0b0b, t.text_normal, 6); None }
                         }
                     }
                 }).inner

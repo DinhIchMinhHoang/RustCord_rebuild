@@ -178,6 +178,8 @@ pub struct GoLiveUi {
     /// Your own stream on the stage (its tile clicked, as in Discord). It
     /// shares the stage, and its full screen, with a focused camera.
     pub own_stage: bool,
+    /// Pictures of streams just stopped, fading out: (where, last frame, since).
+    pub leaving: Vec<(Rect, egui::TextureHandle, f64)>,
     /// Go Live waits for the desktop's own screen picker.
     pub picking: Option<Picking>,
     /// The call's "Show New Message Previews".
@@ -392,6 +394,27 @@ pub(crate) fn stream_buttons(ui: &mut Ui, rect: Rect, streamer: Id, muted: bool,
         }
     }
     (toggle, options)
+}
+
+/// Watching another stream never replaces one of this call: returns the
+/// watches to stop first (a call you've left), and whether there's room.
+/// `open`: (streamer, channel) of each watch.
+fn watch_list_rule(open: &[(Id, Id)], channel: Id) -> (Vec<Id>, bool) {
+    let stale: Vec<Id> = open.iter().filter(|(_, c)| *c != channel).map(|(s, _)| *s).collect();
+    let room = open.len() - stale.len() < MAX_WATCHING;
+    (stale, room)
+}
+
+/// A watched stream's close button, top-right of `rect`; true when clicked.
+/// `stage`: the big picture (the same stream may also have a tile).
+pub(crate) fn stop_button(ui: &mut Ui, rect: Rect, streamer: Id, stage: bool) -> bool {
+    let b = Rect::from_min_size(pos2(rect.right() - 8.0 - 28.0, rect.top() + 8.0), vec2(28.0, 28.0));
+    let tip = crate::i18n::tr("Stop Watching");
+    let r = ui.interact(b, egui::Id::new(("watch_close", streamer.0, stage)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    crate::ui::a11y(&r, egui::WidgetType::Button, tip);
+    ui.painter().rect_filled(b, 8.0, if r.hovered() { LIVE_RED } else { Color32::from_black_alpha(170) });
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), Color32::WHITE);
+    r.on_hover_text(tip).clicked()
 }
 
 /// Discord's red "LIVE" pill; returns its width.
@@ -609,22 +632,11 @@ impl RustCord {
         self.watching.iter().find(|w| Some(w.streamer) == focused).or(self.watching.first())
     }
 
-    /// Op 20: watch `streamer`'s stream in the call you're in. Discord's rule:
-    /// with two or more others live in the call it plays beside the streams
-    /// already open (up to `MAX_WATCHING`) and the view stays as it is;
-    /// otherwise it takes their place, on the stage. Already watching it:
-    /// put it on the stage.
+    /// Op 20: watch `streamer`'s stream in the call you're in. It plays beside
+    /// the streams already open (up to `MAX_WATCHING`). A lone stream takes the
+    /// stage, unless others are live too; several play in the grid. Already
+    /// watching it: put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
-        self.watch_stream_with(streamer, false);
-    }
-
-    /// Discord's "Start watching multiple streams": `streamer`'s stream plays
-    /// beside the ones already open, whoever else is live.
-    pub fn watch_stream_beside(&mut self, streamer: Id) {
-        self.watch_stream_with(streamer, true);
-    }
-
-    fn watch_stream_with(&mut self, streamer: Id, force_multiple: bool) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
@@ -637,13 +649,12 @@ impl RustCord {
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
-        let multiple = force_multiple || live >= 2;
-        // Streams of a call you've left go first; one stream replaces another.
-        let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
-        for s in stop {
+        let open: Vec<(Id, Id)> = self.watching.iter().map(|w| (w.streamer, w.channel)).collect();
+        let (stale, room) = watch_list_rule(&open, channel);
+        for s in stale {
             self.stop_watch(s);
         }
-        if self.watching.len() >= MAX_WATCHING {
+        if !room {
             self.toast(crate::i18n::trf("You can watch up to {n} streams at once. Stop one first.", &[("n", &MAX_WATCHING)]), true);
             return;
         }
@@ -670,12 +681,7 @@ impl RustCord {
             cover: false,
             pan: egui::Vec2::ZERO,
         });
-        if !multiple {
-            self.focus_stream(Some(streamer));
-        } else if self.watching.len() == 1 {
-            // The first of several: it plays in its tile, in the grid.
-            self.focus_stream(None);
-        }
+        self.focus_stream((self.watching.len() == 1 && live < 2).then_some(streamer));
     }
 
     /// Takes watch `i` off the list and closes its connection (without telling Discord).
@@ -698,6 +704,15 @@ impl RustCord {
         let Some(i) = self.watching.iter().position(|w| w.streamer == streamer) else { return };
         let w = self.drop_watch(i);
         log::info!("watch: stopping {}", w.key);
+        // Its picture outlives the connection just long enough to fade.
+        let shown = [true, false].into_iter().find_map(|stage| {
+            let key = egui::Id::new(("tile_rect", streamer.0, true, stage));
+            crate::ui::motion::drawn(&self.ctx, key)?;
+            self.ctx.data(|d| d.get_temp::<Rect>(key.with("video")))
+        });
+        if let (Some(rect), Some(tex), true) = (shown, w.frame.clone(), crate::ui::motion::enabled()) {
+            self.golive_ui.leaving.push((rect, tex, self.ctx.input(|i| i.time)));
+        }
         self.backend.send(Command::StreamDelete(w.key));
     }
 
@@ -1029,8 +1044,7 @@ impl RustCord {
 
     /// The stream on the stage, above a strip of the call's tiles, where the
     /// other streams you watch play in their tiles (see `call_tiles`). In the
-    /// grid view there is no stage. Hovering the stream shows Discord's
-    /// "Stream Info" (codec, resolution, FPS); double-click for full screen.
+    /// grid view there is no stage. Double-click the stream for full screen.
     /// Returns the rect left for the tiles.
     pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Rect {
         let ctx = ui.ctx().clone();
@@ -1041,7 +1055,8 @@ impl RustCord {
         let Some(focused) = self.focused_watch().map(|w| w.streamer) else { return area };
         let strip = 118.0_f32.min(area.height() * 0.24);
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - 12.0));
-        let cell = self.paint_stream(ui, t, stage, focused, self.watching.len() > 1);
+        let placed = crate::ui::call::place_tile(&ctx, focused, true, true, stage);
+        let cell = self.paint_stream(ui, t, placed, focused, self.watching.len() > 1);
         if cell.double_clicked {
             self.toggle_watch_fullscreen(focused);
         }
@@ -1057,16 +1072,14 @@ impl RustCord {
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
-    /// One watched stream in `rect`: its picture (or how far it got), Stream Info
-    /// on hover when there's room, and with several streams its name and a
-    /// close button.
+    /// One watched stream in `rect`: its picture (or how far it got), and with
+    /// several streams its name and a close button.
     fn paint_stream(&mut self, ui: &mut Ui, t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
         let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
         let (zoom, cover, mut pan) = (w.zoom, w.cover, w.pan);
-        let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         // Zoomed in, the picture can be dragged about (Discord's repositioning).
         let sense = if zoom > 1.0 { Sense::click_and_drag() } else { Sense::click() };
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), sense);
@@ -1091,7 +1104,9 @@ impl RustCord {
         match &tex {
             Some(tex) => {
                 // Drawn at its own size when it fits (1:1 pixels are sharpest).
-                egui::Image::new((tex.id(), video.size())).uv(uv).rounding(Rounding::same(8.0)).paint_at(ui, video);
+                let a = crate::ui::motion::appear(&ctx, egui::Id::new(("stream_in", streamer.0)), 0.2, crate::ui::motion::EASE_OUT, true);
+                egui::Image::new((tex.id(), video.size())).uv(uv).tint(Color32::WHITE.gamma_multiply(a)).rounding(Rounding::same(8.0)).paint_at(ui, video);
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(("tile_rect", streamer.0, true, true)).with("video"), video));
             }
             None => {
                 let text = if connected { "Waiting for the first frame…" } else { "Connecting to the stream…" };
@@ -1100,32 +1115,6 @@ impl RustCord {
                 p.text(rect.center() + vec2(0.0, font * 1.6), Align2::CENTER_CENTER, text, FontId::proportional(font), t.text_muted);
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
-        }
-        // Stream Info, top-left, while the pointer is on it (unless Stream Info Overlay is off).
-        if hovered && tex.is_some() && !small && !self.voice_ui.prefs.hide_stream_info {
-            let rows = [
-                ("Video Codec:", if stats.codec.is_empty() { "H264".to_string() } else { stats.codec.to_string() }),
-                ("Resolution:", if stats.width > 0 { format!("{} x {}", stats.width, stats.height) } else { format!("{} x {}", size.0, size.1) }),
-                ("FPS:", if stats.fps > 0.0 { format!("{:.0}", stats.fps) } else { "–".into() }),
-            ];
-            let mut extra: Vec<(&str, String)> = Vec::new();
-            if stats.bitrate_kbps > 0 {
-                extra.push(("Bitrate:", format!("{:.1} Mbps", stats.bitrate_kbps as f32 / 1000.0)));
-            }
-            if !stats.engine.is_empty() {
-                extra.push(("Decoder:", stats.engine.to_string()));
-            }
-            let lines = 1 + rows.len() + extra.len();
-            let card = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(210.0, 12.0 + 19.0 * lines as f32));
-            p.rect_filled(card, 8.0, Color32::from_black_alpha(185));
-            p.text(card.min + vec2(10.0, 8.0), Align2::LEFT_TOP, crate::i18n::tr("Stream Info"), bold_font(13.0), Color32::WHITE);
-            for (i, (k, v)) in rows.iter().map(|(k, v)| (*k, v.clone())).chain(extra.into_iter()).enumerate() {
-                let y = card.top() + 8.0 + 19.0 * (i + 1) as f32;
-                p.text(pos2(card.left() + 10.0, y), Align2::LEFT_TOP, crate::i18n::tr(k), FontId::proportional(12.5), crate::style::rgba(255, 255, 255, 200));
-                p.text(pos2(card.right() - 10.0, y), Align2::RIGHT_TOP, v, bold_font(13.0), Color32::WHITE);
-            }
-            // Keep the numbers fresh while it's shown.
-            ctx.request_repaint_after(Duration::from_millis(500));
         }
         if several {
             // Whose stream it is, bottom-left.
@@ -1137,11 +1126,7 @@ impl RustCord {
             p.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
             // Stop watching this one, top-right, while the pointer is on it.
             if hovered {
-                let b = Rect::from_min_size(pos2(rect.right() - 8.0 - 28.0, rect.top() + 8.0), vec2(28.0, 28.0));
-                let r = ui.interact(b, egui::Id::new(("watch_close", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-                p.rect_filled(b, 8.0, if r.hovered() { LIVE_RED } else { Color32::from_black_alpha(170) });
-                p.text(b.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), Color32::WHITE);
-                out.close = r.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
+                out.close = stop_button(ui, rect, streamer, true);
             }
         }
         if tex.is_some() {
@@ -1475,7 +1460,7 @@ impl RustCord {
         self.golive_ui.card = Some(card);
         if beside {
             self.golive_ui.card = None;
-            self.watch_stream_beside(streamer);
+            self.watch_stream(streamer);
             self.open_call_view_for(channel);
         } else if watch {
             self.golive_ui.card = None;
@@ -2178,6 +2163,14 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_stream_is_added_beside_until_the_cap() {
+        let open: Vec<(Id, Id)> = (1..=MAX_WATCHING as u64).map(|i| (Id(i), Id(9))).collect();
+        assert_eq!(watch_list_rule(&open[..1], Id(9)), (vec![], true), "nothing is replaced");
+        assert_eq!(watch_list_rule(&open, Id(9)), (vec![], false), "full: none is dropped");
+        assert_eq!(watch_list_rule(&open[..2], Id(8)), (vec![Id(1), Id(2)], true), "a call you left");
+    }
 
     #[test]
     fn stream_qualities_follow_discords_nitro_and_boost_rules() {

@@ -293,6 +293,8 @@ impl RustCord {
         let searching = d.search.as_ref().is_some_and(|s| self.api_busy(&s.tag));
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
             let salt = ("discover_page", d.tab, d.search.as_ref().map(|s| s.tag.clone()));
+            let body = egui::Id::new(("discover_body", d.tab, d.search.is_some()));
+            ui.multiply_opacity(super::motion::appear(ui.ctx(), body, 0.12, super::motion::EASE_OUT, true));
             ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show(ui, |ui| match &d.search {
                 Some(s) => (open, more) = search_page(ui, &t, s, searching, opening),
                 None => open = tab_page(ui, &t, &TABS[d.tab], self.discovery.lists[d.tab].as_ref(), opening),
@@ -626,9 +628,11 @@ fn bar(ui: &mut Ui, t: &Theme, page: Rect, d: &mut Discover) -> BarAct {
                 let r = Rect::from_min_size(pos2(x, bar.top()), vec2(g.size().x, BAR_H - 1.0));
                 let resp = ui.interact(r, egui::Id::new(("discover_tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let color = if selected || resp.hovered() { t.header_primary } else { t.header_secondary };
+                let color = super::motion::color(ui.ctx(), resp.id.with("ink"), color, 0.12);
                 ui.painter().galley_with_override_text_color(pos2(x, bar.center().y - g.size().y / 2.0), g.clone(), color);
-                if selected {
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(x, bar.bottom() - 3.0), pos2(x + g.size().x, bar.bottom() - 1.0)), 1.0, t.header_primary);
+                let line = super::motion::color(ui.ctx(), resp.id.with("line"), if selected { t.header_primary } else { Color32::TRANSPARENT }, 0.12);
+                if line.a() > 0 {
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(x, bar.bottom() - 3.0), pos2(x + g.size().x, bar.bottom() - 1.0)), 1.0, line);
                 }
                 if resp.clicked() {
                     act.tab = Some(i);
@@ -679,8 +683,7 @@ fn tab_page(ui: &mut Ui, t: &Theme, tab: &Tab, list: Option<&Listing>, opening: 
     ui.add_space(16.0);
     let open = match list.map(|l| &l.servers) {
         None => {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(28.0)));
+            skeleton_cards(ui, t, cols, card_w, left);
             None
         }
         Some(Err(e)) => {
@@ -697,6 +700,15 @@ fn tab_page(ui: &mut Ui, t: &Theme, tab: &Tab, list: Option<&Listing>, opening: 
     open
 }
 
+/// A row of stand-in cards while servers load, on the cards' columns.
+fn skeleton_cards(ui: &mut Ui, t: &Theme, cols: usize, card_w: f32, left: f32) {
+    let width = card_w * cols as f32 + GAP * (cols as f32 - 1.0);
+    let at = Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 200.0));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    super::chat_placeholder::tiles(&mut row, t.text_normal, vec2(card_w, 200.0), GAP, cols, 8.0);
+    ui.advance_cursor_after_rect(at);
+}
+
 /// A search's results. Returns the card clicked and whether the end of the
 /// list is in view (time for the next page).
 fn search_page(ui: &mut Ui, t: &Theme, s: &Search, busy: bool, opening: Option<Id>) -> (Option<Id>, bool) {
@@ -706,8 +718,7 @@ fn search_page(ui: &mut Ui, t: &Theme, s: &Search, busy: bool, opening: Option<I
     let mut more = false;
     if s.servers.is_empty() {
         if busy {
-            ui.add_space(40.0);
-            ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(28.0)));
+            skeleton_cards(ui, t, cols, card_w, left);
         } else if let Some(e) = &s.error {
             message(ui, t, &trf("Couldn't load this: {e}", &[("e", e)]), None);
         } else {
@@ -716,11 +727,9 @@ fn search_page(ui: &mut Ui, t: &Theme, s: &Search, busy: bool, opening: Option<I
     } else {
         open = cards(ui, t, &s.servers, cols, card_w, left, opening);
         if !s.done && s.error.is_none() && s.servers.len() < s.total {
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
-            if ui.is_rect_visible(row) {
-                more = true;
-                egui::Spinner::new().size(24.0).paint_at(ui, Rect::from_center_size(row.center(), vec2(24.0, 24.0)));
-            }
+            more = ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 48.0)));
+            ui.add_space(GAP);
+            skeleton_cards(ui, t, cols, card_w, left);
         }
     }
     ui.add_space(32.0);
