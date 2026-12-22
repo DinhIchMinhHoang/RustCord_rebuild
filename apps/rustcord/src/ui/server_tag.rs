@@ -408,7 +408,7 @@ impl RustCord {
                 d.badge = Some(d.kind());
             }
         }
-        let how_on = ui.ctx().animate_bool(sw_resp.id, d.enabled);
+        let how_on = crate::ui::motion::eased(ui.ctx(), sw_resp.id, f32::from(u8::from(d.enabled)), 0.13, crate::ui::motion::STANDARD);
         let track = if d.enabled { t.accent } else { t.interactive_muted };
         p.rect_filled(sw, 12.0, track);
         p.rect_stroke(sw.shrink(0.5), 12.0, Stroke::new(1.0_f32, modc(0.12)));

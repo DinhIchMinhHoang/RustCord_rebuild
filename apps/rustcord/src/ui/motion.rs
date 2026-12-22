@@ -7,9 +7,9 @@
 //! in; one whose motion Discord defines says which with [`tag`], and one that
 //! is always on screen opts out with [`Motion::Still`].
 //!
-//! The numbers are Discord's:
-//! - popouts slide 10 px into place in 0.2 s, CSS `ease-out`, without fading
-//!   (web client, read 2026-12-01);
+//! The numbers:
+//! - menus, tooltips, popouts and full-window pages run for a fixed time on a
+//!   CSS `cubic-bezier` (popouts slide 10 px into place without fading);
 //! - modals fade in while growing from 90 % on a spring and leave on a
 //!   stiffer one that doesn't bounce, with the backdrop fading along
 //!   (Phoenix, Discord's native client).
@@ -136,7 +136,7 @@ impl Spring {
     }
 }
 
-/// Start the motion kept under `id` (now), for [`progress`].
+/// Start the motion kept under `id` (now), for [`timed`].
 pub fn start(ctx: &egui::Context, id: egui::Id) {
     if enabled() {
         let now = ctx.input(|i| i.time);
@@ -144,18 +144,76 @@ pub fn start(ctx: &egui::Context, id: egui::Id) {
     }
 }
 
-/// How far the motion [`start`]ed under `id` has come on `spring`, from 0 to
-/// 1 (1 when none is running), asking for frames until it settles.
-pub fn progress(ctx: &egui::Context, id: egui::Id, spring: Spring) -> f32 {
+/// A CSS `cubic-bezier(x1, y1, x2, y2)`.
+pub type Curve = [f32; 4];
+/// Things that move or change shape in place.
+pub const STANDARD: Curve = [0.2, 0.0, 0.0, 1.0];
+pub const EASE_OUT: Curve = [0.0, 0.0, 0.2, 1.0];
+
+/// `c` at `x` (0 to 1).
+pub fn curve(c: Curve, x: f32) -> f32 {
+    cubic_bezier((c[0], c[1]), (c[2], c[3]), x)
+}
+
+/// How far the motion [`start`]ed under `id` has come in `secs` along `c`,
+/// from 0 to 1 (1 when none is running).
+pub fn timed(ctx: &egui::Context, id: egui::Id, secs: f32, c: Curve) -> f32 {
     let Some(since) = ctx.data(|d| d.get_temp::<f64>(id)) else { return 1.0 };
-    let now = ctx.input(|i| i.time);
-    let (p, done) = spring.progress((now - since) as f32);
-    if done || !enabled() {
+    let x = (ctx.input(|i| i.time) - since) as f32 / secs;
+    if x >= 1.0 || !enabled() {
         ctx.data_mut(|d| d.remove::<f64>(id));
         return 1.0;
     }
     ctx.request_repaint();
-    p
+    curve(c, x)
+}
+
+#[derive(Clone, Copy)]
+struct Tween {
+    from: f32,
+    to: f32,
+    since: f64,
+    secs: f32,
+    curve: Curve,
+}
+
+impl Tween {
+    /// Its value at `now`, and whether it's still moving.
+    fn at(&self, now: f64) -> (f32, bool) {
+        let x = (now - self.since) as f32 / self.secs;
+        if self.from == self.to || x >= 1.0 {
+            (self.to, false)
+        } else {
+            (self.from + (self.to - self.from) * curve(self.curve, x), true)
+        }
+    }
+
+    /// Heading for `to` from wherever it is at `now`, so turning round
+    /// halfway doesn't jump.
+    fn retarget(self, now: f64, to: f32, secs: f32, c: Curve) -> Self {
+        if to == self.to {
+            self
+        } else {
+            Self { from: self.at(now).0, to, since: now, secs, curve: c }
+        }
+    }
+}
+
+/// The value kept under `id`, on its way to `target` in `secs` along `c`.
+/// It starts at its target, and asks for frames only while it moves.
+pub fn eased(ctx: &egui::Context, id: egui::Id, target: f32, secs: f32, c: Curve) -> f32 {
+    if !enabled() {
+        return target;
+    }
+    let now = ctx.input(|i| i.time);
+    let rest = Tween { from: target, to: target, since: now, secs, curve: c };
+    let tween = ctx.data(|d| d.get_temp::<Tween>(id)).unwrap_or(rest).retarget(now, target, secs, c);
+    ctx.data_mut(|d| d.insert_temp(id, tween));
+    let (value, moving) = tween.at(now);
+    if moving {
+        ctx.request_repaint();
+    }
+    value
 }
 
 /// How a floating layer arrives and leaves.
@@ -168,6 +226,8 @@ pub enum Motion {
     Slide(Vec2),
     /// Discord's modal: fades in growing from 90 %, on springs.
     Modal,
+    /// Full-screen settings.
+    Page,
     /// Always on screen (a floating panel, a drag ghost): left alone.
     Still,
 }
@@ -176,7 +236,7 @@ pub enum Motion {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Run {
     /// For a time, along an easing curve.
-    Timed { secs_in: f32, secs_out: f32, quad: bool },
+    Timed { secs_in: f32, secs_out: f32, curve_in: Curve, curve_out: Curve },
     /// On springs, one each way.
     Springs { open: Spring, close: Spring },
 }
@@ -195,18 +255,21 @@ struct Spec {
 impl Spec {
     /// `dimmed`: a backdrop (a layer covering the window) is up this frame.
     fn of(motion: Motion, order: Order, rect: Rect, screen: Rect, dimmed: bool) -> Self {
-        let plain = Self { run: Run::Timed { secs_in: 0.14, secs_out: 0.1, quad: false }, scale: 0.96, slide: Vec2::ZERO, fade_in: true, shrink_out: false };
+        let timed = |secs_in, secs_out, curve_in, curve_out| Run::Timed { secs_in, secs_out, curve_in, curve_out };
+        // The context and voice menus' numbers; other untagged popups share them.
+        let plain = Self { run: timed(0.15, 0.1, [0.0, 0.0, 0.0, 1.0], [0.3, 0.0, 1.0, 1.0]), scale: 0.95, slide: Vec2::ZERO, fade_in: true, shrink_out: false };
         let springs = Run::Springs { open: Spring::MODAL_OPEN, close: Spring::MODAL_CLOSE };
         let modal = Self { run: springs, scale: 0.9, shrink_out: true, ..plain };
         match motion {
-            Motion::Slide(slide) => Self { run: Run::Timed { secs_in: 0.2, secs_out: 0.1, quad: false }, scale: 1.0, slide, fade_in: false, ..plain },
+            Motion::Slide(slide) => Self { run: timed(0.18, 0.12, EASE_OUT, EASE_OUT), scale: 1.0, slide, fade_in: false, ..plain },
             Motion::Modal => modal,
+            Motion::Page => Self { run: timed(0.3, 0.2, [0.05, 0.7, 0.1, 1.0], [0.3, 0.0, 0.8, 0.15]), scale: 0.95, shrink_out: true, ..plain },
             // A backdrop (or a page as big as the window): no growing, and it
             // fades along with the modal on it.
             _ if covers(rect, screen) => Self { run: springs, scale: 1.0, ..plain },
             // A dialog: centred over a backdrop.
             _ if dimmed && (rect.center().x - screen.center().x).abs() <= 1.5 => modal,
-            _ if order == Order::Tooltip => Self { run: Run::Timed { secs_in: 0.1, secs_out: 0.08, quad: false }, ..plain },
+            _ if order == Order::Tooltip => Self { run: timed(0.125, 0.1, EASE_OUT, EASE_OUT), scale: 0.97, ..plain },
             _ => plain,
         }
     }
@@ -216,9 +279,9 @@ impl Spec {
     /// whether it got there. Timed motion always starts from an end.
     fn sample(&self, arriving: bool, from: (f32, f32), t: f32) -> (f32, f32, bool) {
         match self.run {
-            Run::Timed { secs_in, secs_out, quad } => {
+            Run::Timed { secs_in, secs_out, curve_in, curve_out } => {
                 let x = (t / if arriving { secs_in } else { secs_out }).clamp(0.0, 1.0);
-                let e = if quad { 1.0 - (1.0 - x) * (1.0 - x) } else { ease_out(x) };
+                let e = curve(if arriving { curve_in } else { curve_out }, x);
                 (if arriving { e } else { 1.0 - e }, 0.0, x >= 1.0)
             }
             Run::Springs { open, close } => {
@@ -472,6 +535,18 @@ pub fn end_frame(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tween_turns_round_where_it_is() {
+        let rest = Tween { from: 0.0, to: 0.0, since: 0.0, secs: 0.1, curve: STANDARD };
+        let up = rest.retarget(1.0, 1.0, 0.1, STANDARD);
+        let (half, moving) = up.at(1.05);
+        assert!(moving && half > 0.5 && half < 1.0, "{half}");
+        let down = up.retarget(1.05, 0.0, 0.1, STANDARD);
+        assert_eq!(down.at(1.05).0, half);
+        assert_eq!(down.at(1.2), (0.0, false));
+        assert_eq!((curve(STANDARD, 0.0), curve(STANDARD, 1.0)), (0.0, 1.0));
+    }
 
     #[test]
     fn ease_out_matches_css() {

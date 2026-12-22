@@ -305,7 +305,7 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
         *on = !*on;
         resp.mark_changed();
     }
-    let how = ui.ctx().animate_bool(resp.id, *on);
+    let how = super::motion::eased(ui.ctx(), resp.id, f32::from(u8::from(*on)), 0.13, super::motion::STANDARD);
     let off = overlay(0.24);
     let bg = Color32::from_rgb(
         egui::lerp(off.r() as f32..=t.accent.r() as f32, how) as u8,
@@ -846,6 +846,7 @@ impl RustCord {
             // their own, and raising the window every frame buried them.
             // RustCord's dropdowns keep themselves above the window.)
             let me = ui.layer_id();
+            super::motion::tag(ui, super::motion::Motion::Page, 0);
             if !picker && !ui.ctx().memory(|m| m.any_popup_open()) {
                 ui.ctx().move_to_top(me);
             } else {

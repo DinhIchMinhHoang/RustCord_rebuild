@@ -2130,7 +2130,8 @@ impl Store {
     /// 2 nothing), worked out as Discord does: the channel's own override, then
     /// its category's (a thread: its channel's, then that category's), then the
     /// server's setting, then the server's default. A thread you haven't joined
-    /// alerts at most for @mentions.
+    /// alerts at most for @mentions, and so does a voice or stage channel
+    /// without an "all messages" override of its own.
     pub fn notify_level_for(&self, ch: Id) -> u8 {
         if let Some(level) = self.thread_level(ch) {
             return level;
@@ -2144,6 +2145,8 @@ impl Store {
             .or_else(|| g.and_then(|g| self.notify_level.get(&g).copied().filter(|n| *n <= 2)))
             .or_else(|| g.and_then(|g| self.default_notify.get(&g).copied().filter(|n| *n <= 1)))
             .unwrap_or(1);
+        // A voice channel's text chat alerts for every message only if you chose that for the channel itself.
+        let level = if level == 0 && c.is_some_and(|c| channel_kind::is_voice(c.kind)) && self.channel_notify.get(&ch) != Some(&0) { 1 } else { level };
         let unjoined_thread = c.is_some_and(|c| channel_kind::is_thread(c.kind)) && !self.joined_threads.contains(&ch);
         if unjoined_thread {
             level.max(1)
@@ -3947,6 +3950,37 @@ mod tests {
         store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
         assert!(!store.should_alert(&msg("40", false, false)));
         assert!(!store.pings_me(&msg("40", false, false)) && store.pings_me(&msg("40", false, true)));
+    }
+
+    /// A voice or stage channel's text chat alerts only for pings, unless the
+    /// channel itself is set to "All Messages".
+    #[test]
+    fn voice_chat_alerts_only_for_pings() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "default_message_notifications": 0, "channels": [
+            { "id": "10", "type": 0, "name": "text" },
+            { "id": "11", "type": 2, "name": "voice" },
+            { "id": "12", "type": 13, "name": "stage" },
+        ] }));
+        let msg = |ch: &str, mention_me: bool| {
+            Message::deserialize(&json!({
+                "id": "99", "channel_id": ch, "guild_id": "500",
+                "author": { "id": "2", "username": "a" }, "content": "hi", "timestamp": "2026-01-01T00:00:00+00:00",
+                "mentions": if mention_me { json!([{ "id": "1", "username": "me" }]) } else { json!([]) },
+            }))
+            .unwrap()
+        };
+        for ch in ["11", "12"] {
+            assert!(!store.should_alert(&msg(ch, false)));
+            assert!(store.should_alert(&msg(ch, true)));
+        }
+        assert!(store.should_alert(&msg("10", false)));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "message_notifications": 0, "channel_overrides": [] }));
+        assert!(!store.should_alert(&msg("11", false)));
+        assert!(store.should_alert(&msg("10", false)));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [{ "channel_id": "11", "message_notifications": 0 }] }));
+        assert!(store.should_alert(&msg("11", false)));
     }
 
     /// Voice channel statuses and calls, as Discord's stores keep them.

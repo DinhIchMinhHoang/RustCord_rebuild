@@ -1840,6 +1840,7 @@ impl RustCord {
 
         egui::Area::new(egui::Id::new("server_settings")).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
             // Covers the app: clicks and hover stop here.
+            super::motion::tag(ui, super::motion::Motion::Page, 0);
             ui.allocate_exact_size(rect.size(), Sense::click());
             ui.painter().rect_filled(side, 0.0, t.bg_secondary);
             ui.painter().rect_filled(content, 0.0, t.bg_primary);

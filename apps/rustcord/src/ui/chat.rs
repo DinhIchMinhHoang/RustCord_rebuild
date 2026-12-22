@@ -1281,8 +1281,9 @@ impl RustCord {
         let Some(kind) = self.store.channels.get(&ch).map(|c| (c.kind, c.guild_id.is_some())) else { return };
         let slide = |on: bool, ctx: &egui::Context| {
             if on {
-                super::motion::start(ctx, super::members_slide());
+                ctx.data_mut(|d| d.remove::<f64>(super::members_close()));
             }
+            super::motion::start(ctx, if on { super::members_slide() } else { super::members_close() });
         };
         match kind {
             (k, true) if channel_kind::is_thread(k) => return self.toggle_thread_roster(ch),

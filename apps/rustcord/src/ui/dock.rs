@@ -126,7 +126,7 @@ impl Dock {
         if let Some(p) = pointer {
             ui.data_mut(|d| d.insert_temp(id, p[axis]));
         }
-        let ease = if crate::ui::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) { 0.0 } else { EASE };
+        let ease = if super::motion::enabled() { EASE } else { 0.0 };
         let t = ui.ctx().animate_bool_with_time(id, pointer.is_some(), ease);
         if t <= 0.0 {
             return None;

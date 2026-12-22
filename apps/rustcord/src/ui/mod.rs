@@ -131,6 +131,10 @@ pub const MEMBERS: f32 = 264.0;
 pub fn members_slide() -> egui::Id {
     egui::Id::new("members_slide")
 }
+/// And its slide out, started as it's closed.
+pub fn members_close() -> egui::Id {
+    egui::Id::new("members_close")
+}
 pub const HEADER: f32 = 48.0;
 /// Space kept free under the server and channel lists for the floating user panel.
 pub const USER_PANEL_SPACE: f32 = 72.0;
@@ -675,7 +679,10 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         // Opened from the header, the list slides in from the window's right
         // edge (Phoenix); the chat makes room for it at once.
-        let slide = MEMBERS * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
+        // Closed, it stays drawn while it slides back out.
+        let out = motion::timed(&ctx, members_close(), 0.2, motion::STANDARD);
+        let closing = out < 1.0;
+        let slide = if closing { MEMBERS * out } else { MEMBERS * (1.0 - motion::timed(&ctx, members_slide(), 0.25, motion::STANDARD)) };
         if in_guild_text && self.mod_view_shown() {
             // Mod View takes the member list's place while it's open.
             SidePanel::right("mod_view")
@@ -689,7 +696,7 @@ impl RustCord {
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     self.mod_view_ui(ui);
                 });
-        } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
+        } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members || closing) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -704,7 +711,7 @@ impl RustCord {
                     })
                 });
         } else if in_guild_text && self.current_channel.is_some_and(|ch| {
-            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
+            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members || closing }
         }) {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
@@ -765,7 +772,7 @@ impl RustCord {
             }
         }
         if in_voice {
-            motion::progress(&self.ctx, rise, motion::Spring::SLIDE)
+            motion::timed(&self.ctx, rise, 0.25, motion::STANDARD)
         } else {
             0.0
         }
@@ -2821,7 +2828,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool, t: &Theme) -> Response {
         *on = !*on;
         resp.mark_changed();
     }
-    let how_on = ui.ctx().animate_bool(resp.id, *on);
+    let how_on = motion::eased(ui.ctx(), resp.id, f32::from(u8::from(*on)), 0.13, motion::STANDARD);
     let bg = if *on { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.interactive_muted };
     ui.painter().rect_filled(rect, 12.0, bg);
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);

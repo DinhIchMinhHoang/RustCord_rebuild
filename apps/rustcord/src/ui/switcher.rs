@@ -314,6 +314,7 @@ impl RustCord {
             .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
             .frame(Frame::window(&ctx.style()).fill(t.bg_secondary).inner_margin(16.0).rounding(8.0))
             .show(ctx, |ui| {
+                super::motion::tag(ui, super::motion::Motion::Modal, 0);
                 ui.label(RichText::new(crate::i18n::tr("Search for servers, channels or DMs")).font(bold_font(13.0)).color(t.header_secondary));
                 ui.add_space(6.0);
                 let r = ui.add(TextEdit::singleline(&mut sw.query).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));

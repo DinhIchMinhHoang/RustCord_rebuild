@@ -880,13 +880,14 @@ impl RustCord {
         let color = if muted { MUTED_RED } else { Color32::WHITE };
         ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(24.0), color);
         ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
-        if mr.on_hover_text(crate::i18n::tr(if server_mute { "Server Muted" } else if muted { "Unmute" } else { "Mute" })).clicked() {
+        let mr = mr.on_hover_text(crate::i18n::tr(if server_mute { "Server Muted" } else if muted { "Unmute" } else { "Mute" }));
+        if mr.clicked() {
             self.toggle_self_mute();
         }
         let group_rect = mic.union(nub);
         self.voice_menu_anchor(VoiceMenuKind::CallMic, group_rect);
         let nr = if open { nr } else { nr.on_hover_text(crate::i18n::tr("More Microphone Options")) };
-        if nr.clicked() {
+        if nr.clicked() || nr.secondary_clicked() || mr.secondary_clicked() {
             self.toggle_voice_menu(VoiceMenuKind::CallMic, group_rect);
         }
         // Camera, beside the mic.

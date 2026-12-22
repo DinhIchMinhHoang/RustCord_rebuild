@@ -38,7 +38,8 @@ pub enum ToastKind {
 }
 
 /// Discord's toast module tokens (`modules.toast`).
-const ANIMATION: Duration = Duration::from_millis(300);
+const ENTER: Duration = Duration::from_millis(240);
+const LEAVE: Duration = Duration::from_millis(200);
 const QUEUE_ENTER_DELAY: Duration = Duration::from_millis(400);
 const MAX_WIDTH: f32 = 280.0;
 const TEXT_LINES: usize = 2;
@@ -229,7 +230,7 @@ impl RustCord {
             toasts.leaving = Some(gone);
             toasts.current = toasts.queue.pop_front().map(|toast| Shown { toast, since: now, timer: now, delayed: true });
         }
-        if toasts.leaving.as_ref().is_some_and(|l| now >= l.since + ANIMATION) {
+        if toasts.leaving.as_ref().is_some_and(|l| !super::motion::enabled() || now >= l.since + LEAVE) {
             toasts.leaving = None;
         }
         if toasts.current.is_none() && toasts.leaving.is_none() {
@@ -237,19 +238,20 @@ impl RustCord {
         }
         let t = &self.theme;
         let top = below.unwrap_or_else(|| ctx.screen_rect().top() + super::TITLE_BAR) + OFFSET;
-        let slide = !super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
         let ppp = ctx.pixels_per_point();
         let mut animating = false;
         if let Some(l) = toasts.leaving.as_mut() {
-            let p = (now - l.since).as_secs_f32() / ANIMATION.as_secs_f32();
-            paint(ctx, t, &mut l.toast, top, 1.0 - p, slide, ppp, "toast_leaving");
+            let p = (now - l.since).as_secs_f32() / LEAVE.as_secs_f32();
+            let p = super::motion::curve([0.3, 0.0, 1.0, 1.0], p);
+            paint(ctx, t, &mut l.toast, top, 1.0 - p, ppp, "toast_leaving");
             animating = true;
         }
         if let Some(c) = toasts.current.as_mut() {
             let start = if c.delayed { c.since + QUEUE_ENTER_DELAY } else { c.since };
-            let p = now.saturating_duration_since(start).as_secs_f32() / ANIMATION.as_secs_f32();
+            let p = now.saturating_duration_since(start).as_secs_f32() / ENTER.as_secs_f32();
+            let p = if super::motion::enabled() { p.min(1.0) } else { 1.0 };
             animating |= p < 1.0;
-            paint(ctx, t, &mut c.toast, top, p.min(1.0), slide, ppp, "toast");
+            paint(ctx, t, &mut c.toast, top, super::motion::curve(super::motion::STANDARD, p), ppp, "toast");
             if !animating {
                 ctx.request_repaint_after((c.timer + stay).saturating_duration_since(now));
             }
@@ -349,7 +351,7 @@ fn paint_notice(ctx: &egui::Context, t: &crate::style::Theme, n: &mut Notice, bu
 
 /// One toast, `shown` of the way in (0 off screen, 1 in place).
 #[allow(clippy::too_many_arguments)]
-fn paint(ctx: &egui::Context, t: &crate::style::Theme, toast: &mut Toast, top: f32, shown: f32, slide: bool, ppp: f32, id: &'static str) {
+fn paint(ctx: &egui::Context, t: &crate::style::Theme, toast: &mut Toast, top: f32, shown: f32, ppp: f32, id: &'static str) {
     let shown = shown.clamp(0.0, 1.0);
     let icon = match toast.kind {
         ToastKind::Message => None,
@@ -375,7 +377,7 @@ fn paint(ctx: &egui::Context, t: &crate::style::Theme, toast: &mut Toast, top: f
     let size = inner + vec2(2.0 * PADDING, 2.0 * PADDING);
     let screen = ctx.screen_rect();
     // CSS: `translateY(-100%)` of the toast's own height while out of place.
-    let lift = if slide { (1.0 - shown) * size.y } else { 0.0 };
+    let lift = (1.0 - shown) * size.y;
     let rect = Rect::from_min_size(pos2((screen.center().x - size.x / 2.0).round(), top - lift), size);
     let fade = |c: Color32| c.gamma_multiply(shown);
     let (fill, border) = match toast.kind {

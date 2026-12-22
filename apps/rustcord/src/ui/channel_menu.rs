@@ -398,7 +398,9 @@ impl RustCord {
     fn inherited_notify(&self, ch: Id) -> u8 {
         let c = self.store.channels.get(&ch);
         let category = c.and_then(|c| c.parent_id).and_then(|p| self.store.channel_notify.get(&p).copied());
-        category.or_else(|| c.and_then(|c| c.guild_id).and_then(|g| self.store.notify_level.get(&g).copied())).unwrap_or(0)
+        let level = category.or_else(|| c.and_then(|c| c.guild_id).and_then(|g| self.store.notify_level.get(&g).copied())).unwrap_or(0);
+        // As `notify_level_for`: a voice channel never inherits "All Messages".
+        if level == 0 && c.is_some_and(|c| channel_kind::is_voice(c.kind)) { 1 } else { level }
     }
 
     /// Do what a channel menu row asked.

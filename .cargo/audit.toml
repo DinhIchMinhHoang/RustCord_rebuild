@@ -1,0 +1,11 @@
+[advisories]
+ignore = [
+    # crypto-bigint via elliptic-curve 0.13 (openmls/davey voice crypto); no fixed upstream release yet
+    "RUSTSEC-2026-0387",
+    # curve25519-dalek 4 via ed25519-dalek 2 (openmls/davey and updater); cannot upgrade until upstream bumps
+    "RUSTSEC-2026-0620",
+    # quick-xml 0.30 via zbus_xml (Linux accessibility only); cannot upgrade until upstream bumps
+    "RUSTSEC-2026-0194",
+    # quick-xml 0.30 via zbus_xml (Linux accessibility only); cannot upgrade until upstream bumps
+    "RUSTSEC-2026-0195",
+]

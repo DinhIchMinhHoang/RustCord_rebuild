@@ -384,7 +384,8 @@ fn rail_row(ui: &mut Ui, size: egui::Vec2, sense: Sense) -> (Rect, Response) {
 /// beside an icon: `h` tall
 /// for a 40 px icon (selected 40, hovered 20, unread 8, else none), taller
 /// with an icon the Dock has grown.
-fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
+fn rail_pill(ui: &Ui, t: &Theme, id: egui::Id, row: Rect, icon: Rect, h: f32) {
+    let h = super::motion::eased(ui.ctx(), id.with("pill"), h, 0.24, super::motion::STANDARD);
     if h <= 0.0 {
         return;
     }
@@ -444,6 +445,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     // (Pressed, the icon shrinks; its selection pill stays.)
     super::press::target(resp.id, icon_rect);
     let hot = a.selected || resp.hovered();
+    let lit = super::motion::eased(ui.ctx(), resp.id.with("tile"), f32::from(u8::from(hot)), 0.24, super::motion::STANDARD);
     let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
     if !drawn {
         super::dock::scaled(ui, rest, icon_rect, |ui| {
@@ -451,7 +453,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
                 super::home_button::paint(ui, t, rest, icon_rect.width() / rest.width(), hot);
                 return;
             }
-            super::fill_squircle(ui.painter(), rest, if hot { t.accent } else { rail_tile() });
+            super::fill_squircle(ui.painter(), rest, rail_tile().lerp_to_gamma(t.accent, lit));
             let color = if hot { Color32::WHITE } else { t.text_normal };
             if a.url.is_some() {
                 // Still loading: just the tile.
@@ -475,7 +477,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     } else {
         0.0
     };
-    rail_pill(ui, t, rect, icon_rect, pill);
+    rail_pill(ui, t, resp.id, rect, icon_rect, pill);
     rail_badge(ui, t, icon_rect, a.mentions);
     if a.voice {
         // 16 px dark circle in the top-right corner, cut out of the icon.
@@ -497,7 +499,8 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) 
     let tile = RailAxis::current().icon(rect);
     let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
     super::press::target(resp.id, drawn);
-    let fill = if on || resp.hovered() { t.accent } else { crate::style::rgba(151, 151, 159, 31) };
+    let lit = super::motion::eased(ui.ctx(), resp.id.with("tile"), f32::from(u8::from(on || resp.hovered())), 0.24, super::motion::STANDARD);
+    let fill = crate::style::rgba(151, 151, 159, 31).lerp_to_gamma(t.accent, lit);
     // (Made at the size the Dock shows it, so it's sharp there too.)
     let made = vec2(20.0, 20.0) * super::dock::sharp_step(drawn.width() / tile.width());
     super::dock::scaled(ui, tile, drawn, |ui| {
@@ -505,7 +508,7 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) 
         // (Discord keeps the icon's colour on hover; only the tile changes.)
         egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).fit_to_exact_size(made).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
     });
-    rail_pill(ui, t, rect, drawn, if on { 40.0 } else if resp.hovered() { 20.0 } else { 0.0 });
+    rail_pill(ui, t, resp.id, rect, drawn, if on { 40.0 } else if resp.hovered() { 20.0 } else { 0.0 });
     resp
 }
 
@@ -542,7 +545,7 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
     } else {
         0.0
     };
-    rail_pill(ui, t, rect, drawn, pill);
+    rail_pill(ui, t, resp.id, rect, drawn, pill);
     rail_badge(ui, t, drawn, mentions);
     resp
 }
@@ -590,6 +593,11 @@ struct RowOut {
     marks: Rect,
 }
 
+/// How far (0 to 1) `resp`'s hover colours have faded in.
+fn hover_fade(ui: &Ui, resp: &Response, hovered: bool) -> f32 {
+    super::motion::eased(ui.ctx(), resp.id.with("hover_fade"), f32::from(u8::from(hovered)), 0.11, super::motion::EASE_OUT)
+}
+
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
@@ -633,13 +641,8 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     super::a11y(&resp, egui::WidgetType::Button, name);
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let hovered = resp.hovered();
-    let bg = if selected {
-        t.bg_selected
-    } else if hovered {
-        t.bg_hover
-    } else {
-        Color32::TRANSPARENT
-    };
+    let h = hover_fade(ui, &resp, hovered);
+    let bg = if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) };
     // Discord's channel link: 32 px tall, 8 px corners, a 20 px icon 8 px in,
     // the name at 36 px in 16 px medium, all in --channels-default.
     ui.painter().rect_filled(inner, 8.0, bg);
@@ -649,19 +652,17 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
         t.interactive_muted
     } else if unread {
         t.header_primary
-    } else if hovered {
-        t.interactive_hover
     } else {
-        t.channel_default
+        t.channel_default.lerp_to_gamma(t.interactive_hover, h)
     };
     let icon_c = if right.live {
         text_positive(t)
-    } else if selected || unread || hovered {
+    } else if selected || unread {
         fg
     } else if muted {
-        t.interactive_muted
+        t.interactive_muted.lerp_to_gamma(fg, h)
     } else {
-        t.channel_default
+        fg
     };
     let painter = ui.painter_at(inner.shrink2(vec2(0.0, 0.0)));
     if icon_text.chars().next().is_some_and(super::is_icon_char) {
@@ -763,9 +764,9 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     super::a11y(&resp, egui::WidgetType::Button, name);
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
-    let hovered = resp.hovered();
-    if selected || hovered {
-        ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover });
+    let h = hover_fade(ui, &resp, resp.hovered());
+    if selected || h > 0.0 {
+        ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) });
     }
     // The spine: down from the row above, round the corner, into the row.
     let stroke = Stroke::new(2.0_f32, t.interactive_muted);
@@ -783,10 +784,8 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
         t.interactive_muted
     } else if unread {
         t.header_primary
-    } else if hovered {
-        t.interactive_hover
     } else {
-        t.channel_default
+        t.channel_default.lerp_to_gamma(t.interactive_hover, h)
     };
     let font = if unread && !muted { bold_font(16.0) } else { crate::style::medium(16.0) };
     let name_x = inner.left() + 8.0;
@@ -845,7 +844,7 @@ impl RustCord {
             ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::HOURGLASS, icon_font(18.0), t.text_normal);
         });
         let selected = !open && self.current_guild.is_some_and(|g| pending.contains(&g));
-        rail_pill(ui, t, rect, drawn, if selected { 40.0 } else if r.hovered() { 20.0 } else { 0.0 });
+        rail_pill(ui, t, r.id, rect, drawn, if selected { 40.0 } else if r.hovered() { 20.0 } else { 0.0 });
         if rail_tip(r, t, crate::i18n::tr("Pending Applications")).clicked() {
             self.applications.open = !open;
             self.applications.coachmark = None;
@@ -2136,21 +2135,22 @@ impl RustCord {
                     // A muted category: name and chevron in text-muted at half
                     // opacity (hovering still brightens them).
                     let muted = self.store.muted_channels.contains(id);
-                    let c = if resp.hovered() {
-                        t.interactive_hover
-                    } else if muted {
-                        t.text_muted
-                    } else {
-                        t.channel_default
-                    };
+                    let c = if muted { t.text_muted } else { t.channel_default };
+                    let c = c.lerp_to_gamma(t.interactive_hover, hover_fade(ui, &resp, resp.hovered()));
                     let c = if muted { c.gamma_multiply(0.5) } else { c };
                     // Discord's refresh: the category name as written (no capitals
                     // forced), the chevron after it.
-                    let chevron = if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
+                    let secs = if collapsed { 0.2 } else { 0.24 };
+                    let open = super::motion::eased(ui.ctx(), resp.id.with("open"), f32::from(u8::from(!collapsed)), secs, [0.2, 0.0, 0.38, 0.9]);
                     let painter = ui.painter_at(r.with_max_x(r.right() - 44.0));
                     let font = crate::style::medium(14.0);
                     let drawn = super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), name, font, c);
-                    ui.painter().text(pos2((drawn.right() + 10.0).min(r.right() - 36.0), r.center().y + 1.0), Align2::CENTER_CENTER, chevron, icon_font(8.0), c);
+                    // Down when open, turned a quarter to point right when folded.
+                    let at = pos2((drawn.right() + 10.0).min(r.right() - 36.0), r.center().y + 1.0);
+                    let galley = ui.painter().layout_no_wrap(icon::CHEVRON_DOWN.to_string(), icon_font(8.0), c);
+                    let angle = (open - 1.0) * std::f32::consts::FRAC_PI_2;
+                    let corner = at - egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+                    ui.painter().add(egui::epaint::TextShape::new(corner, galley, c).with_angle(angle));
                     // "+": create a channel in this category (16 px, 16 px from the right).
                     let mut plus_clicked = false;
                     if can_manage {
@@ -2521,10 +2521,11 @@ impl RustCord {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let inner = rect.shrink2(vec2(8.0, 1.0));
         let sel = self.friends_open && !self.requests_open && self.store_page.is_none();
-        if sel || resp.hovered() {
-            ui.painter().rect_filled(inner, 8.0, if sel { t.bg_selected } else { t.bg_hover });
+        let h = hover_fade(ui, &resp, resp.hovered());
+        if sel || h > 0.0 {
+            ui.painter().rect_filled(inner, 8.0, if sel { t.bg_selected } else { t.bg_hover.gamma_multiply(h) });
         }
-        let fg = if sel { t.text_normal } else if resp.hovered() { t.interactive_hover } else { t.text_muted };
+        let fg = if sel { t.text_normal } else { t.text_muted.lerp_to_gamma(t.interactive_hover, h) };
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(inner.left() + 18.0, inner.center().y), vec2(20.0, 20.0)), icon::FRIENDS, fg);
         ui.painter().text(pos2(inner.left() + 40.0, inner.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Friends"), crate::style::medium(16.0), fg);
         mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), self.pending_friend_badge());
@@ -2556,10 +2557,11 @@ impl RustCord {
                     None => self.requests_open,
                     Some(p) => !self.requests_open && self.store_page == Some(p),
                 };
-            if selected || resp.hovered() {
-                ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover });
+            let h = hover_fade(ui, &resp, resp.hovered());
+            if selected || h > 0.0 {
+                ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) });
             }
-            let fg = if selected { t.text_normal } else if resp.hovered() { t.interactive_hover } else { t.text_muted };
+            let fg = if selected { t.text_normal } else { t.text_muted.lerp_to_gamma(t.interactive_hover, h) };
             ui.painter().text(pos2(inner.left() + 18.0, inner.center().y), Align2::CENTER_CENTER, glyph, icon_font(20.0), fg);
             // Discord cuts the label with "…" before the badge (room for "99+") or the row's end.
             let font = crate::style::medium(16.0);
@@ -2625,13 +2627,8 @@ impl RustCord {
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             super::a11y(&resp, egui::WidgetType::Button, &name);
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
-            let bg = if selected {
-                t.bg_selected
-            } else if resp.hovered() {
-                t.bg_hover
-            } else {
-                Color32::TRANSPARENT
-            };
+            let h = hover_fade(ui, &resp, resp.hovered());
+            let bg = if selected { t.bg_selected } else { t.bg_hover.gamma_multiply(h) };
             // Nameplate under everything; filled in once the name's width is known.
             let plate_slot = ui.painter().add(egui::Shape::Noop);
             ui.painter().rect_filled(inner, 8.0, bg);
@@ -2654,12 +2651,12 @@ impl RustCord {
             // hovered, selected or unread.
             let dim = quiet && !selected && !resp.hovered();
             let unread = unread && !dim;
-            let fg = if selected || unread || resp.hovered() {
+            let fg = if selected || unread {
                 t.header_primary
             } else if dim {
                 t.interactive_muted
             } else {
-                t.text_muted
+                t.text_muted.lerp_to_gamma(t.header_primary, h)
             };
             // Discord's "👋 Wave" on a new DM with a friend: a small secondary
             // button 5 px from the row's end, in place of the ✕.
@@ -3154,7 +3151,8 @@ impl RustCord {
             // The chevrons stay Discord's grey (red while muted).
             let cc = if on { MUTED_RED } else if nr.hovered() || open { t.header_primary } else { t.interactive_normal };
             ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(12.0), cc);
-            if mr.on_hover_text(crate::i18n::tr(tip)).clicked() {
+            let mr = mr.on_hover_text(crate::i18n::tr(tip));
+            if mr.clicked() {
                 if which == 0 {
                     toggle_mute = true;
                 } else {
@@ -3163,7 +3161,7 @@ impl RustCord {
             }
             self.voice_menu_anchor(kind, r);
             let nr = if open { nr } else { nr.on_hover_text(crate::i18n::tr(more)) };
-            if nr.clicked() {
+            if nr.clicked() || nr.secondary_clicked() || mr.secondary_clicked() {
                 menu_toggle = Some((kind, r));
             }
         }
