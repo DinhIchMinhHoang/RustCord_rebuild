@@ -4638,5 +4638,16 @@
   "’s poll ": "szavazása ",
   "• enter to": "• enter:",
   "⏰ Reminder Due": "⏰ Esedékes emlékeztető",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ megtiltja a jogosultságot, / a szerver rangbeállításaira bízza, ✓ engedélyezi."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ megtiltja a jogosultságot, / a szerver rangbeállításaira bízza, ✓ engedélyezi.",
+  "Voice Background": "Hangcsatorna háttere",
+  "Pick what plays behind voice channels.": "Válaszd ki, mi jelenjen meg a hangcsatornák mögött.",
+  "Animate background": "Háttér animálása",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Kikapcsolva: állókép a saját színeiddel. Csökkentett mozgásnál mindig mozdulatlan.",
+  "Mesh": "Háló",
+  "Waves": "Hullámok",
+  "Stars": "Csillagok",
+  "{a} is in voice": "{a} hangcsatornában van",
+  "{a} and {b} are in voice": "{a} és {b} hangcsatornában van",
+  "{a}, {b} and {c} are in voice": "{a}, {b} és {c} hangcsatornában van",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} és {n} további személy hangcsatornában van"
 }

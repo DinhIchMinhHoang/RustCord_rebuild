@@ -4633,5 +4633,17 @@
   "’s poll ": ": anket ",
   "• enter to": "• Enter ile",
   "⏰ Reminder Due": "⏰ Hatırlatma Zamanı",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ bir izni reddeder, / sunucunun rol ayarlarına bırakır, ✓ izin verir."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ bir izni reddeder, / sunucunun rol ayarlarına bırakır, ✓ izin verir.",
+  "Voice Background": "Ses Arka Planı",
+  "Pick what plays behind voice channels.": "Ses kanallarının arkasında ne görüneceğini seç.",
+  "Animate background": "Arka planı canlandır",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Kapalı: renklerinle durağan bir görüntü. Azaltılmış hareket onu her zaman sabit tutar.",
+  "Mesh": "Renk Ağı",
+  "Aurora": "Kutup Işığı",
+  "Waves": "Dalgalar",
+  "Stars": "Yıldızlar",
+  "{a} is in voice": "{a} ses kanalında",
+  "{a} and {b} are in voice": "{a} ve {b} ses kanalında",
+  "{a}, {b} and {c} are in voice": "{a}, {b} ve {c} ses kanalında",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} ve {n} kişi daha ses kanalında"
 }

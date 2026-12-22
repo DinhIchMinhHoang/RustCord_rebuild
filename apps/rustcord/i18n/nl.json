@@ -4587,5 +4587,17 @@
   "’s poll ": "'s peiling ",
   "• enter to": "• enter om",
   "⏰ Reminder Due": "⏰ Reminder voor nu",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ weigert een machtiging, / laat het aan de rolinstellingen van de server, ✓ staat het toe."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ weigert een machtiging, / laat het aan de rolinstellingen van de server, ✓ staat het toe.",
+  "Voice Background": "Spraakachtergrond",
+  "Pick what plays behind voice channels.": "Kies wat er achter spraakkanalen wordt weergegeven.",
+  "Animate background": "Achtergrond animeren",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Uit: een stilstaand beeld in jouw kleuren. Met verminderde beweging staat het altijd stil.",
+  "Mesh": "Kleurverloop",
+  "Aurora": "Noorderlicht",
+  "Waves": "Golven",
+  "Stars": "Sterren",
+  "{a} is in voice": "{a} is in spraak",
+  "{a} and {b} are in voice": "{a} en {b} zijn in spraak",
+  "{a}, {b} and {c} are in voice": "{a}, {b} en {c} zijn in spraak",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} en {n} anderen zijn in spraak"
 }

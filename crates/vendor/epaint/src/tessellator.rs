@@ -1412,9 +1412,12 @@ impl Tessellator {
                 };
                 let seq: String = chars[i..i + len].iter().collect();
                 i += len;
-                let size = glyph.advance_width - 2.0;
+                let slot = glyph.advance_width - 2.0;
+                // RustCord: on Windows the picture is the font's size (the
+                // slot is 1.15 em) in whole pixels, centred in the slot.
+                let size = if cfg!(windows) { self.round_to_pixel(slot / 1.15) } else { slot };
                 let min = pos2(
-                    self.round_to_pixel(galley_pos.x + glyph.pos.x + 1.0),
+                    self.round_to_pixel(galley_pos.x + glyph.pos.x + 1.0 + (slot - size) / 2.0),
                     self.round_to_pixel(row_rect.center().y - size / 2.0),
                 );
                 let rect = Rect::from_min_size(min, vec2(size, size));

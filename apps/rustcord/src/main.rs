@@ -64,6 +64,8 @@ mod ui;
 mod updater;
 mod video;
 mod wallpaper_filter;
+#[cfg(windows)]
+mod win_emoji;
 mod window_frame;
 mod window_place;
 

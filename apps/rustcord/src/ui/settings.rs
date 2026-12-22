@@ -262,7 +262,14 @@ pub(super) fn jump_to_streamer_mode(ctx: &egui::Context) {
 }
 
 /// Streamer Mode's section on the Appearance page.
-const STREAMER_MODE_SECTION: usize = 7;
+const STREAMER_MODE_SECTION: usize = 8;
+
+/// Scroll Settings → Appearance to Voice Background when it's next drawn.
+pub(super) fn jump_to_voice_background(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(jump_id(), VOICE_BACKGROUND_SECTION));
+}
+
+const VOICE_BACKGROUND_SECTION: usize = 1;
 
 /// One line of text from `left` (its middle at `y`), ending in "…" where it
 /// would pass `max_w` (the sidebar's labels in a narrow window). Its width.
@@ -625,7 +632,7 @@ const NAV: &[(&str, &[Page])] = &[
         "Experience",
         &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", VOICE_SECTIONS),
-            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
+            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "Voice Background", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
             page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
@@ -2409,6 +2416,76 @@ impl RustCord {
 
     // ---- Experience -----------------------------------------------------------
 
+    /// The voice call's background: its styles as small live previews, and
+    /// the picked one's colours.
+    fn voice_background_picker(&mut self, ui: &mut Ui, t: &Theme) {
+        use super::call_backdrop::{paint, time, STYLES};
+        note(ui, t, "Pick what plays behind voice channels.");
+        let picked = self.prefs.voice_background.style();
+        let mut pick = None;
+        // (The clock only runs while the previews are in view.)
+        let mut now = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for s in &STYLES {
+                let (rect, resp) = ui.allocate_exact_size(vec2(112.0, 84.0), Sense::click());
+                let view = Rect::from_min_size(rect.min, vec2(112.0, 63.0));
+                let selected = s.id == picked.id;
+                if ui.is_rect_visible(view) {
+                    let now = *now.get_or_insert_with(|| time(ui.ctx(), self.prefs.voice_background.animate, self.window_hidden));
+                    paint(ui.painter(), view, s, self.prefs.voice_background.colors_of(s), now);
+                }
+                let edge = if selected { t.accent } else if resp.hovered() { t.interactive_hover } else { overlay(0.24) };
+                ui.painter().rect_stroke(view, 2.0, Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, edge));
+                let name = crate::i18n::tr(s.name);
+                ui.painter().text(pos2(view.center().x, rect.bottom() - 8.0), Align2::CENTER_CENTER, name, FontId::proportional(13.0), if selected { t.header_primary } else { t.text_muted });
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, name));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    pick = Some(s.id);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let mut changed = false;
+        if let Some(id) = pick {
+            // A newly picked animated style starts moving.
+            if id != picked.id && id != "solid" {
+                self.prefs.voice_background.animate = true;
+            }
+            self.prefs.voice_background.style = id.into();
+            changed = true;
+        }
+        let style = self.prefs.voice_background.style();
+        let mut colors = self.prefs.voice_background.colors_of(style);
+        ui.horizontal(|ui| {
+            let mut edited = false;
+            for c in colors.iter_mut().take(style.count) {
+                let swatch = egui::color_picker::color_edit_button_srgb(ui, c).on_hover_text(crate::i18n::tr("Custom colour"));
+                // A swatch the same colour as the page would otherwise vanish.
+                ui.painter().rect_stroke(swatch.rect.expand(1.0), 4.0, Stroke::new(1.5_f32, t.interactive_normal));
+                edited |= swatch.changed();
+            }
+            if edited {
+                self.prefs.voice_background.colors.insert(style.id.into(), colors);
+                changed = true;
+            }
+            if self.prefs.voice_background.colors.contains_key(style.id) && ui.button(crate::i18n::tr("Reset to default colours")).clicked() {
+                self.prefs.voice_background.colors.remove(style.id);
+                changed = true;
+            }
+        });
+        if style.id != "solid" {
+            ui.add_space(12.0);
+            if let Some(v) = toggle_row(ui, t, "Animate background", "Off: a still picture in your colours. Reduced Motion always keeps it still.", self.prefs.voice_background.animate) {
+                self.prefs.voice_background.animate = v;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_prefs();
+        }
+    }
+
     fn appearance_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = matches!(self.api_results.get("us:settings"), Some(Ok(_)));
         section(ui, t, 0, "Theme");
@@ -2529,7 +2606,10 @@ impl RustCord {
             self.go_settings(SettingsTab::Accessibility);
         }
 
-        section(ui, t, 1, "UI Themes");
+        section(ui, t, VOICE_BACKGROUND_SECTION, "Voice Background");
+        self.voice_background_picker(ui, t);
+
+        section(ui, t, 2, "UI Themes");
         note(ui, t, "Changes the look and feel of all of RustCord. Your colour theme stays as it is.");
         let no_glass = self.see_through_unavailable();
         let glass = super::ui_theme::GlassSettings { transparency: &mut self.prefs.glass_transparency, unfocused: &mut self.prefs.glass_unfocused, unavailable: no_glass };
@@ -2551,10 +2631,10 @@ impl RustCord {
             note(ui, t, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
         }
 
-        section(ui, t, 2, "App Icon");
+        section(ui, t, 3, "App Icon");
         note(ui, t, "RustCord has one app icon.");
 
-        section(ui, t, 3, "Messages");
+        section(ui, t, 4, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
         if ready {
             self.discord_toggle(ui, t, "inline_embed_media", "When posted as links to chat", "", false, true);
@@ -2597,7 +2677,7 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
 
-        section(ui, t, 4, "Chat Box");
+        section(ui, t, 5, "Chat Box");
         locked_row(ui, t, "Preview emojis, mentions and markdown syntax as you type", "", Locked::Always);
         if ready {
             self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
@@ -2615,10 +2695,10 @@ impl RustCord {
             self.save_prefs();
         }
 
-        section(ui, t, 5, "Typing Effects");
+        section(ui, t, 6, "Typing Effects");
         self.typing_effects(ui, t);
 
-        section(ui, t, 6, "Search");
+        section(ui, t, 7, "Search");
         // Discord's choice of where a search from a DM looks.
         if self.proto_ready() {
             subheading(ui, t, "By default, searching in DMs...");

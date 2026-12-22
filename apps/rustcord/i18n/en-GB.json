@@ -192,5 +192,15 @@
   "{count} messages removed from a suspended account.": {"plural": "count", "=0": "No messages removed from a suspended account.", "one": "One message removed from a suspended account.", "other": "Some messages removed from a suspended account."},
   "{name1} and {name2} and 1 other person is here": "{name1}, {name2} and 1 other person are here",
   "{name1} and {name2} and {others} other people are here": "{name1}, {name2} and {others} other people are here",
-  "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"}
+  "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},
+  "Voice Background": "Voice Background",
+  "Pick what plays behind voice channels.": "Pick what plays behind voice channels.",
+  "Mesh": "Mesh",
+  "Aurora": "Aurora",
+  "Waves": "Waves",
+  "Stars": "Stars",
+  "{a} is in voice": "{a} is in voice",
+  "{a} and {b} are in voice": "{a} and {b} are in voice",
+  "{a}, {b} and {c} are in voice": "{a}, {b} and {c} are in voice",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} and {n} others are in voice"
 }

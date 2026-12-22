@@ -4630,5 +4630,17 @@
   "’s poll ": "— ankieta ",
   "• enter to": "• enter –",
   "⏰ Reminder Due": "⏰ Oczekujące przypomnienie",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ odmawia uprawnienia, / pozostawia je ustawieniom roli serwera, ✓ zezwala na nie."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ odmawia uprawnienia, / pozostawia je ustawieniom roli serwera, ✓ zezwala na nie.",
+  "Voice Background": "Tło głosowe",
+  "Pick what plays behind voice channels.": "Wybierz, co ma się wyświetlać za kanałami głosowymi.",
+  "Animate background": "Animowane tło",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Wył.: nieruchomy obraz w twoich kolorach. Ograniczenie ruchu zawsze go zatrzymuje.",
+  "Mesh": "Siatka",
+  "Aurora": "Zorza",
+  "Waves": "Fale",
+  "Stars": "Gwiazdy",
+  "{a} is in voice": "{a} jest na kanale głosowym",
+  "{a} and {b} are in voice": "{a} i {b} są na kanale głosowym",
+  "{a}, {b} and {c} are in voice": "{a}, {b} i {c} są na kanale głosowym",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} i inni ({n}) są na kanale głosowym"
 }

@@ -4441,5 +4441,17 @@
   "’s poll ": "menutup polling ",
   "• enter to": "• enter untuk",
   "⏰ Reminder Due": "⏰ Pengingat Jatuh Tempo",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ menolak izin, / menyerahkannya ke pengaturan peran server, ✓ mengizinkannya."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ menolak izin, / menyerahkannya ke pengaturan peran server, ✓ mengizinkannya.",
+  "Voice Background": "Latar Belakang Suara",
+  "Pick what plays behind voice channels.": "Pilih tampilan di belakang saluran suara.",
+  "Animate background": "Animasikan latar belakang",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Mati: gambar diam dengan warnamu. Kurangi Gerakan selalu membuatnya diam.",
+  "Mesh": "Jala",
+  "Aurora": "Aurora",
+  "Waves": "Ombak",
+  "Stars": "Bintang",
+  "{a} is in voice": "{a} sedang di saluran suara",
+  "{a} and {b} are in voice": "{a} dan {b} sedang di saluran suara",
+  "{a}, {b} and {c} are in voice": "{a}, {b}, dan {c} sedang di saluran suara",
+  "{a}, {b} and {n} others are in voice": "{a}, {b}, dan {n} lainnya sedang di saluran suara"
 }

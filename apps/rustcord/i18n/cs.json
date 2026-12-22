@@ -4630,5 +4630,16 @@
   "’s poll ": "— anketa ",
   "• enter to": "• enter –",
   "⏰ Reminder Due": "⏰ Připomenutí termínu",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ oprávnění zakazuje, / ponechá ho na nastavení role serveru, ✓ ho povoluje."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ oprávnění zakazuje, / ponechá ho na nastavení role serveru, ✓ ho povoluje.",
+  "Voice Background": "Pozadí hlasového kanálu",
+  "Pick what plays behind voice channels.": "Vyberte, co se bude zobrazovat za hlasovými kanály.",
+  "Animate background": "Animované pozadí",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Vypnuto: nehybný obrázek ve vašich barvách. Při omezení pohybu zůstává vždy nehybné.",
+  "Mesh": "Síť",
+  "Waves": "Vlny",
+  "Stars": "Hvězdy",
+  "{a} is in voice": "{a} je v hlasovém kanálu",
+  "{a} and {b} are in voice": "{a} a {b} jsou v hlasovém kanálu",
+  "{a}, {b} and {c} are in voice": "{a}, {b} a {c} jsou v hlasovém kanálu",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} a další ({n}) jsou v hlasovém kanálu"
 }

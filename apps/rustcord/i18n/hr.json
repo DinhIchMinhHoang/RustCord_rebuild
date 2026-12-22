@@ -4616,5 +4616,16 @@
   "’s poll ": "— anketa ",
   "• enter to": "• enter –",
   "⏰ Reminder Due": "⏰ Rok isteka podsjetnika",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ uskraćuje dozvolu, / prepušta je postavkama uloge servera, ✓ je dopušta."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ uskraćuje dozvolu, / prepušta je postavkama uloge servera, ✓ je dopušta.",
+  "Voice Background": "Pozadina glasovnog kanala",
+  "Pick what plays behind voice channels.": "Odaberite što se prikazuje iza glasovnih kanala.",
+  "Animate background": "Animiraj pozadinu",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Isključeno: nepomična slika u tvojim bojama. Uz smanjeno kretanje uvijek miruje.",
+  "Mesh": "Mreža",
+  "Waves": "Valovi",
+  "Stars": "Zvijezde",
+  "{a} is in voice": "{a} je u glasovnom kanalu",
+  "{a} and {b} are in voice": "{a} i {b} su u glasovnom kanalu",
+  "{a}, {b} and {c} are in voice": "{a}, {b} i {c} su u glasovnom kanalu",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} i još {n} su u glasovnom kanalu"
 }

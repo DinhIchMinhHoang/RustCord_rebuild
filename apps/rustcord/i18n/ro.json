@@ -4608,5 +4608,16 @@
   "’s poll ": "– sondaj ",
   "• enter to": "• enter –",
   "⏰ Reminder Due": "⏰ Memento programat",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ refuză o permisiune, / o lasă în seama setărilor de roluri ale serverului, ✓ o permite."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ refuză o permisiune, / o lasă în seama setărilor de roluri ale serverului, ✓ o permite.",
+  "Voice Background": "Fundal vocal",
+  "Pick what plays behind voice channels.": "Alege ce apare în spatele canalelor vocale.",
+  "Animate background": "Animează fundalul",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Oprit: o imagine statică în culorile tale. Mișcarea redusă îl ține mereu nemișcat.",
+  "Mesh": "Plasă",
+  "Waves": "Valuri",
+  "Stars": "Stele",
+  "{a} is in voice": "{a} este în canalul vocal",
+  "{a} and {b} are in voice": "{a} și {b} sunt în canalul vocal",
+  "{a}, {b} and {c} are in voice": "{a}, {b} și {c} sunt în canalul vocal",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} și încă {n} sunt în canalul vocal"
 }

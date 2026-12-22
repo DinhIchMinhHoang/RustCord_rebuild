@@ -4631,5 +4631,16 @@
   "’s poll ": ": δημοσκόπηση ",
   "• enter to": "• Enter για",
   "⏰ Reminder Due": "⏰ Υπενθύμιση σε",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ απαγορεύει μια άδεια, / την αφήνει στις ρυθμίσεις ρόλου του διακομιστή, ✓ την επιτρέπει."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ απαγορεύει μια άδεια, / την αφήνει στις ρυθμίσεις ρόλου του διακομιστή, ✓ την επιτρέπει.",
+  "Voice Background": "Φόντο φωνής",
+  "Pick what plays behind voice channels.": "Επιλέξτε τι θα εμφανίζεται πίσω από τα φωνητικά κανάλια.",
+  "Animate background": "Κινούμενο φόντο",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Ανενεργό: ακίνητη εικόνα με τα χρώματά σου. Η μείωση κίνησης το κρατά πάντα ακίνητο.",
+  "Mesh": "Πλέγμα",
+  "Waves": "Κύματα",
+  "Stars": "Αστέρια",
+  "{a} is in voice": "Ο χρήστης {a} είναι στη φωνή",
+  "{a} and {b} are in voice": "Οι {a} και {b} είναι στη φωνή",
+  "{a}, {b} and {c} are in voice": "Οι {a}, {b} και {c} είναι στη φωνή",
+  "{a}, {b} and {n} others are in voice": "Οι {a}, {b} και {n} ακόμη είναι στη φωνή"
 }

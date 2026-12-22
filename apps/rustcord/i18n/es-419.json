@@ -4628,5 +4628,17 @@
   "’s poll ": "cerró la encuesta ",
   "• enter to": "• enter para",
   "⏰ Reminder Due": "⏰ Recordatorio pendiente",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ deniega un permiso, / lo deja en manos de los ajustes de rol del servidor, ✓ lo permite."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ deniega un permiso, / lo deja en manos de los ajustes de rol del servidor, ✓ lo permite.",
+  "Voice Background": "Fondo de voz",
+  "Pick what plays behind voice channels.": "Elige lo que se muestra detrás de los canales de voz.",
+  "Animate background": "Animar fondo",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Desactivado: una imagen fija con tus colores. Con movimiento reducido siempre queda quieta.",
+  "Mesh": "Malla",
+  "Aurora": "Aurora",
+  "Waves": "Olas",
+  "Stars": "Estrellas",
+  "{a} is in voice": "{a} está en voz",
+  "{a} and {b} are in voice": "{a} y {b} están en voz",
+  "{a}, {b} and {c} are in voice": "{a}, {b} y {c} están en voz",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} y {n} más están en voz"
 }

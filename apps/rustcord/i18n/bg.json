@@ -4646,5 +4646,16 @@
   "’s poll ": "— анкета: ",
   "• enter to": "• Enter за",
   "⏰ Reminder Due": "⏰ Напомняне",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забранява разрешение, / оставя го на настройките на ролите на сървъра, ✓ го позволява."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ забранява разрешение, / оставя го на настройките на ролите на сървъра, ✓ го позволява.",
+  "Voice Background": "Фон за гласов канал",
+  "Pick what plays behind voice channels.": "Изберете какво да се показва зад гласовите канали.",
+  "Animate background": "Анимиран фон",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Изключено: неподвижна картина с вашите цветове. При намалено движение фонът винаги е неподвижен.",
+  "Mesh": "Мрежа",
+  "Waves": "Вълни",
+  "Stars": "Звезди",
+  "{a} is in voice": "{a} е в гласов канал",
+  "{a} and {b} are in voice": "{a} и {b} са в гласов канал",
+  "{a}, {b} and {c} are in voice": "{a}, {b} и {c} са в гласов канал",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} и още {n} са в гласов канал"
 }

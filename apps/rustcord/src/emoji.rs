@@ -118,7 +118,7 @@ pub fn pump_text_emoji(ctx: &eframe::egui::Context) {
     let mut pending = Vec::new();
     let mut failed = Vec::new();
     for seq in wanted {
-        match ctx.try_load_texture(&twemoji_url(&seq), eframe::egui::TextureOptions::LINEAR, SizeHint::default()) {
+        match ctx.try_load_texture(&line_url(&seq), eframe::egui::TextureOptions::LINEAR, SizeHint::default()) {
             Ok(TexturePoll::Ready { texture }) => drop(ready.insert(seq, texture.id)),
             // Still downloading or decoding: ask again when the loader repaints.
             Ok(TexturePoll::Pending { .. }) => pending.push(seq),
@@ -342,6 +342,16 @@ pub fn twemoji_url(seq: &str) -> String {
         }
     }
     url
+}
+
+/// The picture for an emoji in names, headers and titles: on Windows, its own
+/// emoji font where it can, as Discord there; Twemoji otherwise.
+pub fn line_url(seq: &str) -> String {
+    #[cfg(windows)]
+    if let Some(url) = crate::win_emoji::url(seq) {
+        return url;
+    }
+    twemoji_url(seq)
 }
 
 /// Twemoji PNG for an emoji sequence, however it was typed: the variation

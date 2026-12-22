@@ -15,6 +15,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Order,
 const MIC_OFF: &str = "\u{F781}";
 const SPEAKER_OFF: &str = "\u{E74F}";
 const ADD_PERSON: &str = "\u{E8FA}";
+const BACKGROUND: &str = "\u{E790}";
 /// Tiles never get wider than this (one person shouldn't fill a 4K screen).
 const MAX_TILE_W: f32 = 880.0;
 /// Below this the grid scrolls instead of shrinking further.
@@ -227,7 +228,10 @@ impl RustCord {
         let t = self.theme.clone();
         let Some(channel) = self.current_channel else { return };
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        let backdrop = self.prefs.voice_background.style();
+        let colors = self.prefs.voice_background.colors_of(backdrop);
+        let time = super::call_backdrop::time(ui.ctx(), self.prefs.voice_background.animates(), self.window_hidden);
+        super::call_backdrop::paint(ui.painter(), full, backdrop, colors, time);
         let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let name = self.store.channels.get(&channel).and_then(|c| c.name.clone()).unwrap_or_default();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
@@ -278,7 +282,7 @@ impl RustCord {
                 }
             }
         } else {
-            self.call_lobby(ui, &t, body, channel, &name);
+            self.call_lobby(ui, body, channel, &name);
         }
         self.paint_leaving_streams(ui);
         if in_call && shown > 0.0 {
@@ -316,6 +320,11 @@ impl RustCord {
         }
         if can_invite && !in_call {
             invite |= header_button(ui, "call_header_invite", ADD_PERSON, false, "Invite to Voice");
+        }
+        if header_button(ui, "call_header_background", BACKGROUND, false, "Voice Background") {
+            self.settings_tab = crate::app::SettingsTab::Appearance;
+            self.settings_open = true;
+            super::settings::jump_to_voice_background(&self.ctx);
         }
         if let Some((streamer, viewers)) = &watching {
             self.paint_watching_header(ui, &p, &t, channel, gid, *streamer, viewers, title.right(), right, cy, true);
@@ -818,51 +827,69 @@ impl RustCord {
         }
     }
 
-    /// Not in this call: who's here and a Join button.
-    fn call_lobby(&mut self, ui: &mut Ui, t: &Theme, area: Rect, channel: Id, name: &str) {
+    /// Not in this call: who's here and a Join button (Discord's layout).
+    fn call_lobby(&mut self, ui: &mut Ui, area: Rect, channel: Id, name: &str) {
         let users = self.store.voice.get(&channel).cloned().unwrap_or_default();
+        let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let tiles: Vec<Tile> = self.call_tile_data(channel, gid).into_iter().filter(|t| !t.screen && !t.ringing).collect();
         let c = area.center();
         let p = ui.painter_at(area);
-        let ring = pos2(c.x, c.y - 96.0);
-        p.circle_filled(ring, 38.0, overlay(0.14));
-        p.text(ring, Align2::CENTER_CENTER, icon::SPEAK, icon_font(30.0), t.header_primary);
-        let font = bold_font(24.0);
-        let w = p.layout_no_wrap(name.to_string(), font.clone(), t.header_primary).size().x;
-        paint_text_emoji(ui, &p, pos2(c.x - w / 2.0, c.y - 32.0), name, font, t.header_primary);
-        let sub = match users.len() {
-            0 => crate::i18n::tr("No one is in voice right now.").to_string(),
-            1 => crate::i18n::tr("1 person is in voice").to_string(),
-            n => crate::i18n::trf("{n} people are in voice", &[("n", &n)]),
+        let size = vec2(160.0, 90.0);
+        // Up to four tiles, two a row; past four, the fourth says "+N".
+        let shown = if tiles.len() > 4 { 3 } else { tiles.len() };
+        let cells = tiles.len().min(4);
+        let art_h = match cells {
+            0 => 76.0,
+            1 | 2 => size.y,
+            _ => size.y * 2.0 + TILE_GAP,
         };
-        p.text(pos2(c.x, c.y + 2.0), Align2::CENTER_CENTER, sub, FontId::proportional(15.0), t.text_muted);
-        let mut y = c.y + 30.0;
-        if !users.is_empty() {
-            // Up to eight faces, then "+N".
-            let shown = users.len().min(8);
-            let extra = users.len() - shown;
-            let step = 30.0;
-            let row_w = (shown - 1) as f32 * step + 36.0 + if extra > 0 { 40.0 } else { 0.0 };
-            let mut x = c.x - row_w / 2.0 + 18.0;
-            for uid in users.iter().take(shown) {
-                let user = self.store.users.get(uid);
-                let av = Rect::from_center_size(pos2(x, y + 18.0), vec2(36.0, 36.0));
-                p.circle_filled(av.center(), 20.0, Color32::BLACK);
-                paint_avatar(ui, av, user.map(|u| u.avatar_or_default(64)), user.map_or("?", |u| u.display_name()));
-                x += step;
-            }
-            if extra > 0 {
-                p.text(pos2(x + 8.0, y + 18.0), Align2::LEFT_CENTER, format!("+{extra}"), FontId::proportional(14.0), t.text_muted);
-            }
-            y += 56.0;
+        // Tiles, title, who's there, button: centred as one block.
+        let top = (c.y - (art_h + 150.0) / 2.0).max(area.top());
+        if cells == 0 {
+            let ring = pos2(c.x, top + 38.0);
+            p.circle_filled(ring, 38.0, overlay(0.14));
+            p.text(ring, Align2::CENTER_CENTER, icon::SPEAK, icon_font(30.0), Color32::WHITE);
         }
-        let b = Rect::from_center_size(pos2(c.x, y + 24.0), vec2(156.0, 42.0));
+        for i in 0..cells {
+            let in_row = (cells - i / 2 * 2).min(2);
+            let x = c.x - (in_row as f32 * (size.x + TILE_GAP) - TILE_GAP) / 2.0 + (i % 2) as f32 * (size.x + TILE_GAP);
+            let tile = Rect::from_min_size(pos2(x, top + (i / 2) as f32 * (size.y + TILE_GAP)), size);
+            if i < shown {
+                let person = &tiles[i].person;
+                p.rect_filled(tile, TILE_RADIUS, person.color);
+                let av = Rect::from_center_size(tile.center(), vec2(48.0, 48.0));
+                let name = if person.name.is_empty() { "?" } else { &person.name };
+                paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(96)), name);
+            } else {
+                p.rect_filled(tile, TILE_RADIUS, TAG_BG);
+                p.text(tile.center(), Align2::CENTER_CENTER, format!("+{}", tiles.len() - shown), bold_font(20.0), Color32::WHITE);
+            }
+        }
+        let y = top + art_h + 36.0;
+        let font = bold_font(28.0);
+        let w = p.layout_no_wrap(name.to_string(), font.clone(), Color32::WHITE).size().x;
+        paint_text_emoji(ui, &p, pos2(c.x - w / 2.0, y), name, font, Color32::WHITE);
+        let names: Vec<&str> = tiles.iter().map(|t| t.person.name.as_str()).filter(|n| !n.is_empty()).collect();
+        // (A Stage's audience has no tiles, and names can still be on their way.)
+        let sub = match (users.len(), names.as_slice()) {
+            (0, _) => crate::i18n::tr("No one is in voice right now.").to_string(),
+            (1, [a]) => crate::i18n::trf("{a} is in voice", &[("a", a)]),
+            (2, [a, b]) => crate::i18n::trf("{a} and {b} are in voice", &[("a", a), ("b", b)]),
+            (3, [a, b, c]) => crate::i18n::trf("{a}, {b} and {c} are in voice", &[("a", a), ("b", b), ("c", c)]),
+            (n, [a, b, ..]) if n > 3 => crate::i18n::trf("{a}, {b} and {n} others are in voice", &[("a", a), ("b", b), ("n", &(n - 2))]),
+            (1, _) => crate::i18n::tr("1 person is in voice").to_string(),
+            (n, _) => crate::i18n::trf("{n} people are in voice", &[("n", &n)]),
+        };
+        let soft = Color32::from_white_alpha(200);
+        p.text(pos2(c.x, y + 32.0), Align2::CENTER_CENTER, sub, FontId::proportional(14.0), soft);
+        let label = p.layout_no_wrap(crate::i18n::tr(if self.is_stage(channel) { "Join Stage" } else { "Join Voice" }).into(), crate::style::medium(16.0), Color32::BLACK);
+        let b = Rect::from_center_size(pos2(c.x, y + 76.0), vec2((label.size().x + 32.0).max(138.0), 40.0));
         let r = ui.interact(b, egui::Id::new("call_join"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        let fill = if r.hovered() { VOICE_GREEN.lerp_to_gamma(Color32::WHITE, 0.1) } else { VOICE_GREEN };
-        ui.painter().rect_filled(b, 10.0, fill);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr(if self.is_stage(channel) { "Join Stage" } else { "Join Voice" }), bold_font(15.0), Color32::WHITE);
+        ui.painter().rect_filled(b, 8.0, if r.hovered() { Color32::from_gray(225) } else { Color32::WHITE });
+        ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::BLACK);
         if let Some(other) = self.voice.as_ref().map(|v| v.channel).filter(|c| *c != channel) {
             let other = self.store.channels.get(&other).and_then(|c| c.name.clone()).unwrap_or_default();
-            p.text(pos2(c.x, b.bottom() + 16.0), Align2::CENTER_CENTER, crate::i18n::trf("You'll leave {other}.", &[("other", &other)]), FontId::proportional(13.0), t.text_muted);
+            p.text(pos2(c.x, b.bottom() + 16.0), Align2::CENTER_CENTER, crate::i18n::trf("You'll leave {other}.", &[("other", &other)]), FontId::proportional(13.0), soft);
         }
         if r.clicked() {
             self.join_voice(channel);

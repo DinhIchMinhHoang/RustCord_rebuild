@@ -1,6 +1,7 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
 pub(crate) mod call;
+pub(crate) mod call_backdrop;
 mod chat;
 mod chat_placeholder;
 pub mod emoji_frecency;
@@ -1370,7 +1371,7 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
             flush(&mut run, run_level, &mut pieces);
             let url = match found {
                 Some((id, animated)) => emoji_img(id, animated, 48),
-                None => crate::emoji::twemoji_url(&chars[i..i + n].iter().collect::<String>()),
+                None => crate::emoji::line_url(&chars[i..i + n].iter().collect::<String>()),
             };
             pieces.push((LinePiece::Emoji(url), level(i)));
             i += n;
@@ -1432,11 +1433,21 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
             }
         }
         LinePiece::Emoji(url) => {
-            let r = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
-            if painter.clip_rect().contains_rect(r) {
+            let slot = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
+            if painter.clip_rect().contains_rect(slot) {
+                // On Windows a standard emoji is the font's size in whole
+                // pixels, centred in its slot, as its emoji font draws it.
+                let r = if cfg!(windows) && !url.contains("/emojis/") {
+                    let ppp = ui.ctx().pixels_per_point();
+                    let side = (font.size * ppp).round() / ppp;
+                    let min = slot.center() - vec2(side, side) / 2.0;
+                    Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), vec2(side, side))
+                } else {
+                    slot
+                };
                 egui::Image::new(std::mem::take(url)).paint_at(ui, r);
             }
-            x = r.right() + 1.0;
+            x = slot.right() + 1.0;
         }
         // A corner bracket beside an emoji ("📢」news"): the CJK font draws
         // it small, pressed against the emoji, with a full-width gap after

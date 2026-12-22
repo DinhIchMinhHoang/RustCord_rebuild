@@ -548,6 +548,8 @@ pub struct LocalPrefs {
     /// Discord's gradient presets, "rgb" = plain colours with an accent that
     /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
+    /// What plays behind voice channels.
+    pub voice_background: crate::ui::call_backdrop::VoiceBackground,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
     /// Self mute / deafen, kept across restarts like Discord's client.
@@ -770,6 +772,7 @@ impl LocalPrefs {
 impl Default for LocalPrefs {
     fn default() -> Self {
         Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+            voice_background: Default::default(),
             spellcheck: true,
             self_mute: false,
             self_deaf: false,

@@ -4642,5 +4642,16 @@
   "’s poll ": "的投票 ",
   "• enter to": "• 按 Enter",
   "⏰ Reminder Due": "⏰ Reminder Due",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ 拒绝权限，/ 交由服务器的身份组设置决定，✓ 允许权限。"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ 拒绝权限，/ 交由服务器的身份组设置决定，✓ 允许权限。",
+  "Voice Background": "语音背景",
+  "Pick what plays behind voice channels.": "选择语音频道背后显示的内容。",
+  "Animate background": "背景动画",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "关闭：以你的颜色显示静态画面。开启“减弱动态效果”时始终静止。",
+  "Mesh": "弥散渐变",
+  "Waves": "波浪",
+  "Stars": "星空",
+  "{a} is in voice": "{a}正在语音频道中",
+  "{a} and {b} are in voice": "{a}和{b}正在语音频道中",
+  "{a}, {b} and {c} are in voice": "{a}、{b}和{c}正在语音频道中",
+  "{a}, {b} and {n} others are in voice": "{a}、{b}及另外{n}人正在语音频道中"
 }

@@ -2556,7 +2556,7 @@ impl RustCord {
                             } else {
                                 // Their server tag after the name, which is cut short for it.
                                 let x = av.right() + 8.0;
-                                let font = FontId::proportional(14.0);
+                                let font = crate::style::medium(14.0);
                                 let tag = user.as_ref().and_then(|u| u.server_tag());
                                 let chip_w = tag.as_ref().map(|(tag, badge)| super::tag_chip_width(&p, tag, badge.as_deref(), t) + 4.0);
                                 // (No chip where it would leave the name no room.)

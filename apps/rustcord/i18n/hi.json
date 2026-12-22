@@ -4642,5 +4642,16 @@
   "’s poll ": ": पोल ",
   "• enter to": "• इसके लिए enter",
   "⏰ Reminder Due": "⏰ रिमाइंडर ड्यू है",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ परमिशन नकारता है, / उसे सर्वर की रोल सेटिंग पर छोड़ता है, ✓ अनुमति देता है."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ परमिशन नकारता है, / उसे सर्वर की रोल सेटिंग पर छोड़ता है, ✓ अनुमति देता है.",
+  "Voice Background": "वॉइस बैकग्राउंड",
+  "Pick what plays behind voice channels.": "चुनें कि वॉइस चैनलों के पीछे क्या दिखे।",
+  "Animate background": "पृष्ठभूमि एनिमेट करें",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "बंद: आपके रंगों में एक स्थिर चित्र। कम गति चालू होने पर यह हमेशा स्थिर रहता है।",
+  "Mesh": "मेश",
+  "Waves": "लहरें",
+  "Stars": "तारे",
+  "{a} is in voice": "{a} वॉइस में है",
+  "{a} and {b} are in voice": "{a} और {b} वॉइस में हैं",
+  "{a}, {b} and {c} are in voice": "{a}, {b} और {c} वॉइस में हैं",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} और {n} अन्य वॉइस में हैं"
 }

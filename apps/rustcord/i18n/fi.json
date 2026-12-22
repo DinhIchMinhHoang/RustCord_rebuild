@@ -4637,5 +4637,16 @@
   "’s poll ": ": äänestys ",
   "• enter to": "• Enter:",
   "⏰ Reminder Due": "⏰ Muistutuksen määräaika täyttyy",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ kieltää käyttöoikeuden, / jättää sen palvelimen roolien asetuksille, ✓ sallii sen."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ kieltää käyttöoikeuden, / jättää sen palvelimen roolien asetuksille, ✓ sallii sen.",
+  "Voice Background": "Puhekanavan tausta",
+  "Pick what plays behind voice channels.": "Valitse, mitä puhekanavien taustalla näkyy.",
+  "Animate background": "Animoi tausta",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Pois: paikallaan pysyvä kuva omissa väreissäsi. Vähennetty liike pitää sen aina paikallaan.",
+  "Mesh": "Verkko",
+  "Waves": "Aallot",
+  "Stars": "Tähdet",
+  "{a} is in voice": "{a} on puhekanavalla",
+  "{a} and {b} are in voice": "{a} ja {b} ovat puhekanavalla",
+  "{a}, {b} and {c} are in voice": "{a}, {b} ja {c} ovat puhekanavalla",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} ja {n} muuta ovat puhekanavalla"
 }

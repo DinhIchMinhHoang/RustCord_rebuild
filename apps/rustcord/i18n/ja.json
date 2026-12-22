@@ -4644,5 +4644,16 @@
   "’s poll ": "の投票 ",
   "• enter to": "• Enterで",
   "⏰ Reminder Due": "⏰ リマインダー期限",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗は権限を拒否し、/はサーバーのロール設定に任せ、✓は許可します。"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗は権限を拒否し、/はサーバーのロール設定に任せ、✓は許可します。",
+  "Voice Background": "ボイス背景",
+  "Pick what plays behind voice channels.": "ボイスチャンネルの背景に表示するものを選びます。",
+  "Animate background": "背景をアニメーション表示",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "オフ：選んだ色の静止画を表示します。モーションの低減中は常に静止します。",
+  "Mesh": "メッシュ",
+  "Waves": "波",
+  "Stars": "星",
+  "{a} is in voice": "{a}がボイスに参加中です",
+  "{a} and {b} are in voice": "{a}と{b}がボイスに参加中です",
+  "{a}, {b} and {c} are in voice": "{a}、{b}、{c}がボイスに参加中です",
+  "{a}, {b} and {n} others are in voice": "{a}、{b}、他{n}人がボイスに参加中です"
 }

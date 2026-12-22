@@ -4650,5 +4650,16 @@
   "’s poll ": "— опрос: ",
   "• enter to": "• Enter —",
   "⏰ Reminder Due": "⏰ Пора действовать!",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ запрещает право, / оставляет его на усмотрение настроек ролей сервера, ✓ разрешает его."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ запрещает право, / оставляет его на усмотрение настроек ролей сервера, ✓ разрешает его.",
+  "Voice Background": "Фон голосового канала",
+  "Pick what plays behind voice channels.": "Выберите, что отображается за голосовыми каналами.",
+  "Animate background": "Анимировать фон",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Выкл.: неподвижная картинка в ваших цветах. При уменьшении движения фон всегда неподвижен.",
+  "Mesh": "Переливы",
+  "Waves": "Волны",
+  "Stars": "Звёзды",
+  "{a} is in voice": "{a} в голосовом канале",
+  "{a} and {b} are in voice": "{a} и {b} в голосовом канале",
+  "{a}, {b} and {c} are in voice": "{a}, {b} и {c} в голосовом канале",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} и ещё {n} в голосовом канале"
 }

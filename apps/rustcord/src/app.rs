@@ -671,7 +671,7 @@ pub struct RustCord {
     /// Whether the tray icon is actually on screen (a Linux panel can restart).
     tray_usable: bool,
     /// The window is hidden in the notification area.
-    window_hidden: bool,
+    pub(crate) window_hidden: bool,
     /// Started at sign-in with "Start RustCord minimized" (Windows): the
     /// window goes to the tray once eframe has shown it (see `update`).
     start_minimized: bool,
@@ -821,6 +821,8 @@ impl RustCord {
         crate::net_images::LruTextures::install(&cc.egui_ctx);
         crate::net_images::FastImages::install(&cc.egui_ctx);
         crate::video::install(&cc.egui_ctx);
+        #[cfg(windows)]
+        crate::win_emoji::WinEmoji::install(&cc.egui_ctx);
         crate::hotkey::install(&cc.egui_ctx);
         crate::emoji::install_text_emoji(&cc.egui_ctx);
         style::install_fonts(&cc.egui_ctx);

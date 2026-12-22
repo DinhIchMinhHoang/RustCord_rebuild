@@ -184,5 +184,17 @@
   "{name} is not accepting friend requests. They'll have to add you to become friends.": "{name} is not accepting friend requests. They’ll have to add you to become friends.",
   "{n} Members": {"plural": "n", "one": "{n} Member", "other": "{n} Members"},
   "{total} Results": {"plural": "total", "=0": "No Results", "one": "{total} Result", "other": "{total} Results"},
-  "{user} timed out": "{user} Timed Out"
+  "{user} timed out": "{user} Timed Out",
+  "Voice Background": "Voice Background",
+  "Pick what plays behind voice channels.": "Pick what plays behind voice channels.",
+  "Animate background": "Animate background",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Off: a still picture in your colors. Reduced Motion always keeps it still.",
+  "Mesh": "Mesh",
+  "Aurora": "Aurora",
+  "Waves": "Waves",
+  "Stars": "Stars",
+  "{a} is in voice": "{a} is in voice",
+  "{a} and {b} are in voice": "{a} and {b} are in voice",
+  "{a}, {b} and {c} are in voice": "{a}, {b} and {c} are in voice",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} and {n} others are in voice"
 }

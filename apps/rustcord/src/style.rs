@@ -1025,7 +1025,7 @@ pub fn theme_font_status() -> Option<String> {
 }
 
 /// Windows' font folder, `%SystemRoot%\Fonts` (Windows needn't be on C:).
-fn windows_fonts() -> std::path::PathBuf {
+pub(crate) fn windows_fonts() -> std::path::PathBuf {
     std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from).join("Fonts")
 }
 

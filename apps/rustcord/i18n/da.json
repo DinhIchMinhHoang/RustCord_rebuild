@@ -4595,5 +4595,17 @@
   "’s poll ": "s afstemning ",
   "• enter to": "• enter for at",
   "⏰ Reminder Due": "⏰ Påmindelse forfalden",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nægter en tilladelse, / overlader den til serverens rolleindstillinger, ✓ tillader den."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nægter en tilladelse, / overlader den til serverens rolleindstillinger, ✓ tillader den.",
+  "Voice Background": "Baggrund for tale",
+  "Pick what plays behind voice channels.": "Vælg, hvad der vises bag talekanaler.",
+  "Animate background": "Animeret baggrund",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Fra: et stillbillede i dine farver. Reducer bevægelse holder den altid stille.",
+  "Mesh": "Net",
+  "Aurora": "Nordlys",
+  "Waves": "Bølger",
+  "Stars": "Stjerner",
+  "{a} is in voice": "{a} er i tale",
+  "{a} and {b} are in voice": "{a} og {b} er i tale",
+  "{a}, {b} and {c} are in voice": "{a}, {b} og {c} er i tale",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} og {n} andre er i tale"
 }

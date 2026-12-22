@@ -4618,5 +4618,16 @@
   "’s poll ": "s undersökning ",
   "• enter to": "• enter för att",
   "⏰ Reminder Due": "⏰ Påminnelse om",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekar en behörighet, / överlåter det till serverns rollinställningar, ✓ tillåter den."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nekar en behörighet, / överlåter det till serverns rollinställningar, ✓ tillåter den.",
+  "Voice Background": "Röstbakgrund",
+  "Pick what plays behind voice channels.": "Välj vad som visas bakom röstkanaler.",
+  "Animate background": "Animera bakgrunden",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Av: en stillbild i dina färger. Minskad rörelse håller den alltid stilla.",
+  "Mesh": "Nät",
+  "Waves": "Vågor",
+  "Stars": "Stjärnor",
+  "{a} is in voice": "{a} är i röstkanalen",
+  "{a} and {b} are in voice": "{a} och {b} är i röstkanalen",
+  "{a}, {b} and {c} are in voice": "{a}, {b} och {c} är i röstkanalen",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} och {n} andra är i röstkanalen"
 }

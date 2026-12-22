@@ -3273,7 +3273,7 @@
   "Snooze Reminder": "Báo Lại Lời Nhắc",
   "So no one gets lost on where to go.": "Để không ai bị lạc khi truy cập.",
   "Social Emails": "Các Email Xã Hội",
-  "Solid": "Ổn định",
+  "Solid": "Đơn sắc",
   "Some content and settings meant for adults are only available once Discord has confirmed that you're an adult.": "Một số nội dung và cài đặt dành cho người lớn chỉ có sẵn sau khi Discord xác nhận bạn là người trưởng thành.",
   "Some games allow users to join the game you're playing when viewing your activity.": "Một số trò chơi cho phép người dùng tham gia trò chơi bạn đang chơi khi xem hoạt động của bạn.",
   "Some older devices may not be shown here.": "Một số thiết bị cũ hơn có thể không hiển thị ở đây.",
@@ -4639,5 +4639,16 @@
   "’s poll ": ": bình chọn ",
   "• enter to": "• enter để",
   "⏰ Reminder Due": "⏰ Lời Nhắc Đến Hạn",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ từ chối một quyền, / để theo cài đặt vai trò của máy chủ, ✓ cho phép."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ từ chối một quyền, / để theo cài đặt vai trò của máy chủ, ✓ cho phép.",
+  "Voice Background": "Nền Kênh Thoại",
+  "Pick what plays behind voice channels.": "Chọn hiệu ứng hiển thị phía sau kênh thoại.",
+  "Animate background": "Nền chuyển động",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Tắt: ảnh tĩnh theo màu của bạn. Khi bật Giảm chuyển động, nền luôn đứng yên.",
+  "Mesh": "Dải Màu",
+  "Waves": "Sóng",
+  "Stars": "Sao Trời",
+  "{a} is in voice": "{a} đang trong kênh thoại",
+  "{a} and {b} are in voice": "{a} và {b} đang trong kênh thoại",
+  "{a}, {b} and {c} are in voice": "{a}, {b} và {c} đang trong kênh thoại",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} và {n} người khác đang trong kênh thoại"
 }

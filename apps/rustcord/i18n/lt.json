@@ -4638,5 +4638,16 @@
   "’s poll ": "apklausa ",
   "• enter to": "• enter –",
   "⏰ Reminder Due": "⏰ Laikas priminti",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ draudžia leidimą, / palieka tai serverio rolių nustatymams, ✓ leidžia."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ draudžia leidimą, / palieka tai serverio rolių nustatymams, ✓ leidžia.",
+  "Voice Background": "Balso fonas",
+  "Pick what plays behind voice channels.": "Pasirinkite, kas rodoma už balso kanalų.",
+  "Animate background": "Animuoti foną",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Išjungta: nejudantis vaizdas jūsų spalvomis. Sumažinus judesį jis visada nejuda.",
+  "Mesh": "Tinklas",
+  "Waves": "Bangos",
+  "Stars": "Žvaigždės",
+  "{a} is in voice": "{a} yra balso kanale",
+  "{a} and {b} are in voice": "{a} ir {b} yra balso kanale",
+  "{a}, {b} and {c} are in voice": "{a}, {b} ir {c} yra balso kanale",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} ir dar {n} yra balso kanale"
 }

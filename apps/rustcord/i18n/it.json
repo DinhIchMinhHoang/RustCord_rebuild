@@ -4620,5 +4620,17 @@
   "’s poll ": "ha chiuso il sondaggio ",
   "• enter to": "• invio per",
   "⏰ Reminder Due": "⏰ Promemoria",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega un'autorizzazione, / la lascia alle impostazioni dei ruoli del server, ✓ la consente."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega un'autorizzazione, / la lascia alle impostazioni dei ruoli del server, ✓ la consente.",
+  "Voice Background": "Sfondo vocale",
+  "Pick what plays behind voice channels.": "Scegli cosa mostrare dietro i canali vocali.",
+  "Animate background": "Anima sfondo",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "Disattivato: un’immagine fissa con i tuoi colori. Con il movimento ridotto resta sempre fermo.",
+  "Mesh": "Sfumature",
+  "Aurora": "Aurora",
+  "Waves": "Onde",
+  "Stars": "Stelle",
+  "{a} is in voice": "{a} è in chat vocale",
+  "{a} and {b} are in voice": "{a} e {b} sono in chat vocale",
+  "{a}, {b} and {c} are in voice": "{a}, {b} e {c} sono in chat vocale",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} e altri {n} sono in chat vocale"
 }

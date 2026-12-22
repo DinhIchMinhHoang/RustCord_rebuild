@@ -4648,5 +4648,16 @@
   "’s poll ": "님의 투표 ",
   "• enter to": "• Enter로",
   "⏰ Reminder Due": "⏰ 알림 기한",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗는 권한을 거부하고, /는 서버의 역할 설정에 맡기며, ✓는 허용해요."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗는 권한을 거부하고, /는 서버의 역할 설정에 맡기며, ✓는 허용해요.",
+  "Voice Background": "음성 배경",
+  "Pick what plays behind voice channels.": "음성 채널 뒤에 표시할 배경을 선택하세요.",
+  "Animate background": "배경 애니메이션",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "끔: 선택한 색상의 정지 화면입니다. 동작 줄이기를 켜면 항상 정지합니다.",
+  "Mesh": "메시",
+  "Waves": "물결",
+  "Stars": "별",
+  "{a} is in voice": "{a}님이 음성 채널에 있어요",
+  "{a} and {b} are in voice": "{a}님과 {b}님이 음성 채널에 있어요",
+  "{a}, {b} and {c} are in voice": "{a}님, {b}님, {c}님이 음성 채널에 있어요",
+  "{a}, {b} and {n} others are in voice": "{a}님, {b}님 외 {n}명이 음성 채널에 있어요"
 }

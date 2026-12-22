@@ -4640,5 +4640,16 @@
   "’s poll ": "สร้างโพล ",
   "• enter to": "• enter เพื่อ",
   "⏰ Reminder Due": "⏰ การแจ้งเตือนครบกำหนด",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ ปฏิเสธการอนุญาต / ปล่อยให้เป็นไปตามการตั้งค่าบทบาทของเซิร์ฟเวอร์ ✓ อนุญาต"
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ ปฏิเสธการอนุญาต / ปล่อยให้เป็นไปตามการตั้งค่าบทบาทของเซิร์ฟเวอร์ ✓ อนุญาต",
+  "Voice Background": "พื้นหลังห้องเสียง",
+  "Pick what plays behind voice channels.": "เลือกสิ่งที่จะแสดงด้านหลังช่องเสียง",
+  "Animate background": "พื้นหลังเคลื่อนไหว",
+  "Off: a still picture in your colours. Reduced Motion always keeps it still.": "ปิด: ภาพนิ่งด้วยสีของคุณ เมื่อเปิดลดการเคลื่อนไหว พื้นหลังจะนิ่งเสมอ",
+  "Mesh": "ตาข่ายสี",
+  "Waves": "คลื่น",
+  "Stars": "ดวงดาว",
+  "{a} is in voice": "{a} อยู่ในช่องเสียง",
+  "{a} and {b} are in voice": "{a} และ {b} อยู่ในช่องเสียง",
+  "{a}, {b} and {c} are in voice": "{a}, {b} และ {c} อยู่ในช่องเสียง",
+  "{a}, {b} and {n} others are in voice": "{a}, {b} และอีก {n} คนอยู่ในช่องเสียง"
 }
