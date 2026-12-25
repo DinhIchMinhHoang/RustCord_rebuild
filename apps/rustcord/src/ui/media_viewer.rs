@@ -7,6 +7,7 @@
 //! so does RustCord.
 
 use super::guild_menu::{draw_menu_at, item, Row};
+use super::motion;
 use crate::app::RustCord;
 use crate::features::MediaView;
 use crate::style::{icon, Theme};
@@ -144,6 +145,18 @@ impl RustCord {
         let mut go: Option<usize> = None;
         let mut tool: Option<Tool> = None;
         let mut more_button = Rect::NOTHING;
+        // Just opened: the picture grows from where the pointer clicked. (Closing
+        // is the shorter fade every full-window layer gets from `motion`.)
+        let grow_id = egui::Id::new("media_viewer_grow");
+        let pass = ctx.cumulative_pass_nr();
+        if ctx.data(|d| d.get_temp::<u64>(grow_id)).is_none_or(|last| last + 1 < pass) {
+            let from = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(screen.center());
+            ctx.data_mut(|d| d.insert_temp(grow_id.with("from"), from));
+            motion::start(ctx, grow_id.with("since"));
+        }
+        ctx.data_mut(|d| d.insert_temp(grow_id, pass));
+        let grown = motion::timed(ctx, grow_id.with("since"), 0.25, motion::STANDARD);
+        let from = ctx.data(|d| d.get_temp::<Pos2>(grow_id.with("from"))).unwrap_or(screen.center());
         // The message the pictures are from: its author and time at the top, Forward.
         let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
@@ -192,9 +205,11 @@ impl RustCord {
                     scrim.on_hover_cursor(CursorIcon::ZoomOut);
                 }
                 Some(fitted) => {
-                    let rect = Rect::from_center_size(room.center(), fitted);
+                    let rect = Rect::from_center_size(super::juice::arc(from, room.center(), grown), fitted * grown);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
-                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), Sense::click()).on_hover_cursor(CursorIcon::ZoomIn);
+                    // Clicks go by where it ends up, so one during the growth doesn't close.
+                    let full = Rect::from_center_size(room.center(), fitted);
+                    let picture = ui.interact(full, egui::Id::new("media_viewer_picture"), Sense::click()).on_hover_cursor(CursorIcon::ZoomIn);
                     if picture.clicked() {
                         zoom = ZOOM;
                     }

@@ -212,7 +212,8 @@ fn paint_shade(p: &egui::Painter, rect: Rect, down: bool, alpha: f32) {
 fn round_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Color32, glyph: &str, size: f32, color: Color32, tip: &str) -> egui::Response {
     let tip = crate::i18n::tr(tip);
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(rect, 12.0, if resp.hovered() { hover } else { fill });
+    let face = super::juice::squash(ui.ctx(), id, resp.clicked(), rect);
+    ui.painter().rect_filled(face, 12.0, if resp.hovered() { hover } else { fill });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(size), color);
     resp.on_hover_text(tip)
 }
@@ -341,7 +342,8 @@ impl RustCord {
                 ),
             };
             p.circle_filled(pos2(title.right() + 12.0, cy), 2.0, t.text_muted);
-            let timer = p.text(pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+            // ("Connecting…" has no digits, so it draws as plain text.)
+            let timer = super::paint_tabular(&p, pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, &text, FontId::proportional(13.0), color);
             // A live Stage's topic follows.
             if stage {
                 self.stage_header_topic(ui, &t, timer.right(), cy, right - 8.0, channel);
@@ -390,10 +392,10 @@ impl RustCord {
         if !held && on {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(CONTROLS_IDLE_SECS - rest));
         }
-        if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+        if !super::motion::enabled() {
             return f32::from(u8::from(on));
         }
-        ui.ctx().animate_bool_with_time(egui::Id::new("call_controls_shown"), on, 0.2)
+        ui.ctx().animate_bool_with_time_and_easing(egui::Id::new("call_controls_shown"), on, 0.2, egui::emath::easing::cubic_out)
     }
 
     /// Streamer name, activity, viewer faces, quality badge and LIVE pill for a watched stream.
@@ -929,7 +931,8 @@ impl RustCord {
             (false, true) => overlay(0.16),
             (false, false) => Color32::TRANSPARENT,
         };
-        ui.painter().rect_filled(mic, left_half(8.0), fill(mr.hovered()));
+        let face = super::juice::squash(ui.ctx(), mr.id, mr.clicked(), mic);
+        ui.painter().rect_filled(face, left_half(8.0), fill(mr.hovered()));
         ui.painter().rect_filled(nub, right_half(8.0), fill(nr.hovered() || open));
         let color = if muted { MUTED_RED } else { Color32::WHITE };
         ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(24.0), color);
@@ -1109,7 +1112,8 @@ fn square_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Co
     let tip = crate::i18n::tr(tip);
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     super::a11y(&resp, egui::WidgetType::Button, tip);
-    ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
+    let face = super::juice::squash(ui.ctx(), id, resp.clicked(), rect);
+    ui.painter().rect_filled(face, 8.0, if resp.hovered() { hover } else { fill });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(24.0), color);
     resp.on_hover_text(tip)
 }
@@ -1256,10 +1260,10 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
     }
     // Speaking fades in and out; nothing animates while nobody talks.
-    let s = if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+    let s = if !super::motion::enabled() {
         f32::from(u8::from(tile.speaking))
     } else {
-        ui.ctx().animate_bool_with_time(egui::Id::new(("call_speaking", tile.id.0, tile.screen)), tile.speaking, 0.16)
+        ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("call_speaking", tile.id.0, tile.screen)), tile.speaking, 0.16, egui::emath::easing::cubic_out)
     };
     let show_avatar = tile.preview.is_some() || tile.stream_preview.is_none() || rect.height() < 130.0;
     if show_avatar {
@@ -1522,10 +1526,10 @@ impl RustCord {
                     p.circle_filled(av.center(), size / 2.0 + 0.5, Color32::from_black_alpha(if presence == Presence::Ringing { 110 } else { 170 }));
                 }
                 let speaking = presence == Presence::InCall && self.is_speaking(*id);
-                let s = if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+                let s = if !super::motion::enabled() {
                     f32::from(u8::from(speaking))
                 } else {
-                    ui.ctx().animate_bool_with_time(egui::Id::new(("dm_call_speaking", id.0)), speaking, 0.12)
+                    ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("dm_call_speaking", id.0)), speaking, 0.12, egui::emath::easing::cubic_out)
                 };
                 if s > 0.0 {
                     // Discord's speaking ring: 2 px of green, 2 px out from the avatar.
@@ -1567,7 +1571,7 @@ impl RustCord {
                 None
             };
             if let Some(status) = status {
-                p.text(pos2(stage.center().x, stage.center().y + size / 2.0 + 22.0), Align2::CENTER_CENTER, status, FontId::proportional(13.0), rgba(255, 255, 255, 170));
+                super::paint_tabular(&p, pos2(stage.center().x, stage.center().y + size / 2.0 + 22.0), Align2::CENTER_CENTER, &status, FontId::proportional(13.0), rgba(255, 255, 255, 170));
             }
             if let Some((uid, at)) = menu {
                 self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));

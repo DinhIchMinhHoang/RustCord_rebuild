@@ -1265,6 +1265,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
         super::ctx_menu_frame(t).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
+            let from = super::motion::mark(ui);
             for (i, row) in rows.iter().enumerate() {
                 match row {
                     Row::Sep => super::ctx_separator(ui, t),
@@ -1371,6 +1372,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                     }
                 }
             }
+            super::juice::cascade(ui, id, from);
         });
     });
     rects.push(area.response.rect);
@@ -1380,7 +1382,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     // Hovering a row opens its submenu (or closes a deeper one).
     if let Some(i) = hovered_row {
         let is_sub = matches!(rows.get(i), Some(Row::Sub { .. }));
-        if path.get(level) != Some(&i) || !is_sub {
+        if (path.get(level) != Some(&i) || !is_sub) && !holds_aim(ctx, path.get(level).map(|&open| id.with(("sub", level, open)))) {
             path.truncate(level);
             if is_sub {
                 path.push(i);
@@ -1398,6 +1400,38 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
             draw_menu_at(ctx, t, id.with(("sub", level, i)), pos2(x, row_rect.top() - 8.0), sub, level + 1, picked, rects, order);
         }
     }
+}
+
+/// How long a pointer resting on the way to a submenu keeps it open.
+const AIM_SECS: f64 = 0.3;
+
+/// Menu aim: whether the pointer, moving from `prev` to `now`, is heading for
+/// the submenu at `rect`: inside the triangle from `prev` to its two near
+/// corners (its right ones when it's flipped to the left).
+fn aiming(prev: Pos2, now: Pos2, rect: Rect) -> bool {
+    let x = if rect.center().x > prev.x { rect.left() } else { rect.right() };
+    let (a, b) = (pos2(x, rect.top()), pos2(x, rect.bottom()));
+    let side = |from: Pos2, to: Pos2| (to - from).x * (now - from).y - (to - from).y * (now - from).x;
+    let sides = [side(prev, a), side(a, b), side(b, prev)];
+    prev != now && (sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0))
+}
+
+/// Whether the open submenu (its area's ID) stays although another row is
+/// hovered: the pointer is heading for it, or stopped on the way just now.
+fn holds_aim(ctx: &egui::Context, open: Option<egui::Id>) -> bool {
+    let Some(rect) = open.and_then(|id| ctx.memory(|m| m.area_rect(id))) else { return false };
+    let (now, at, delta) = ctx.input(|i| (i.time, i.pointer.latest_pos(), i.pointer.delta()));
+    let Some(at) = at else { return false };
+    let key = egui::Id::new("guild_menu_aim");
+    if delta != egui::Vec2::ZERO {
+        let aim = aiming(at - delta, at, rect);
+        ctx.data_mut(|d| if aim { d.insert_temp(key, now) } else { d.remove::<f64>(key) });
+    }
+    let left = ctx.data(|d| d.get_temp::<f64>(key)).map_or(0.0, |since| since + AIM_SECS - now);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    left > 0.0
 }
 
 /// The rows' width, like Discord's menus: the longest row's text plus 28 px
@@ -1642,6 +1676,19 @@ fn folder_colours(ui: &mut Ui, t: &Theme, color: &mut Option<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_aim_on_both_sides() {
+        let right = Rect::from_min_size(pos2(200.0, 0.0), vec2(150.0, 300.0));
+        assert!(aiming(pos2(100.0, 100.0), pos2(120.0, 120.0), right));
+        assert!(!aiming(pos2(100.0, 100.0), pos2(100.0, 130.0), right));
+        assert!(!aiming(pos2(100.0, 100.0), pos2(80.0, 100.0), right));
+        // Flipped to the left.
+        let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(150.0, 300.0));
+        assert!(aiming(pos2(250.0, 100.0), pos2(230.0, 120.0), left));
+        assert!(!aiming(pos2(250.0, 100.0), pos2(270.0, 100.0), left));
+        assert!(!aiming(pos2(250.0, 100.0), pos2(250.0, 100.0), left));
+    }
 
     #[test]
     fn labels() {

@@ -2950,6 +2950,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord는 Vencord 또는 BetterDiscord 테마의 색상(--background-primary, --text-normal, --brand-experiment, …), 테마에 지정된 글꼴(이 PC에 설치되어 있다면), 그리고 배경 화면을 사용해요. 테마의 레이아웃은 복사할 수 없어요. RustCord는 자체 레이아웃을 그려요.",
   "RustCord {version} has no Windows installer yet": "RustCord {version}에는 아직 Windows 설치 프로그램이 없어요",
   "RustCord {version} has no download for this system yet": "RustCord {version}에는 아직 이 시스템용 다운로드가 없어요",
+  "RustCord {version} is downloading…": "RustCord {version} 다운로드 중…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version}이(가) 설치되었어요. 재시작하면 완료돼요.",
   "RustCord {version} is out": "RustCord {version}이(가) 출시되었어요",
   "RustCord {version} is ready": "RustCord {version}을(를) 사용할 준비가 되었어요",
   "RustCord {version}'s checksum file is unreadable": "RustCord {version}의 체크섬 파일을 읽을 수 없어요",

@@ -269,7 +269,7 @@ impl RustCord {
             ui.painter().circle_filled(pos2(filled.right(), bar.center().y), 6.0, Color32::WHITE);
         }
         let shown_ms = drag.map_or(progress, |f| (f as f64 * p.duration_ms as f64) as u64);
-        ui.painter().text(pos2(rect.left() + 38.0, by), Align2::RIGHT_CENTER, time(shown_ms), FontId::proportional(11.0), t.text_muted);
+        super::paint_tabular(ui.painter(), pos2(rect.left() + 38.0, by), Align2::RIGHT_CENTER, &time(shown_ms), FontId::proportional(11.0), t.text_muted);
         ui.painter().text(pos2(rect.right() - 38.0, by), Align2::LEFT_CENTER, time(p.duration_ms), FontId::proportional(11.0), t.text_muted);
         self.spotify_panel.drag = drag;
 

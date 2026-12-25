@@ -661,12 +661,12 @@ impl RustCord {
             // around the slash. Left out where the box is too narrow for it.
             let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
             let mut x = bar.left() + 32.0 + 8.0 + 4.0;
-            let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| painter.layout_no_wrap(s, crate::style::medium(12.0), Color32::WHITE));
+            let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| super::Tabular::new(&painter, &s, crate::style::medium(12.0), Color32::WHITE));
             let time_w = parts.iter().map(|g| g.size().x).sum::<f32>() + 4.0;
             if x + time_w + 4.0 <= bar.right() - 64.0 {
                 for (i, g) in parts.into_iter().enumerate() {
                     let w = g.size().x;
-                    painter.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                    g.paint(&painter, pos2(x, bar.center().y), Align2::LEFT_CENTER);
                     x += w + if i < 2 { 2.0 } else { 4.0 };
                 }
             } else {

@@ -324,7 +324,8 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
         ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.0_f32, t.border_subtle));
     }
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), egui::Vec2::splat(16.0));
+    ui.painter().rect_filled(super::juice::squash(ui.ctx(), resp.id, resp.changed(), knob), 8.0, Color32::WHITE);
     super::switch_mark(ui, pos2(x, rect.center().y), *on, if *on { t.accent } else { Color32::from_gray(110) });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -4306,7 +4307,7 @@ fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, S
         Status::Installing(version) => (crate::i18n::trf("Installing RustCord {version}\u{2026}", &[("version", version)]), String::new()),
         Status::Ready(version) => (crate::i18n::trf("RustCord {version} is ready", &[("version", version)]), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
         Status::Available(version) => (crate::i18n::trf("RustCord {version} is out", &[("version", version)]), "Get it from the releases page.".into()),
-        Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
+        Status::Failed(e) | Status::CheckFailed(e) => ("Couldn't update".into(), format!("{e}.")),
     }
 }
 

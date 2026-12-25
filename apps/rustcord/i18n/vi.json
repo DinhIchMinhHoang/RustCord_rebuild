@@ -2948,6 +2948,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord dùng màu của giao diện Vencord hoặc BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), phông chữ mà giao diện nêu tên nếu đã được cài trên máy tính này, và hình nền của giao diện. Bố cục của giao diện thì không sao chép được: RustCord tự vẽ bố cục của mình.",
   "RustCord {version} has no Windows installer yet": "RustCord {version} chưa có trình cài đặt Windows",
   "RustCord {version} has no download for this system yet": "RustCord {version} chưa có bản tải xuống cho hệ thống này",
+  "RustCord {version} is downloading…": "Đang tải RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} đã được cài đặt. Khởi động lại để hoàn tất.",
   "RustCord {version} is out": "RustCord {version} đã ra mắt",
   "RustCord {version} is ready": "RustCord {version} đã sẵn sàng",
   "RustCord {version}'s checksum file is unreadable": "Tệp checksum của RustCord {version} không đọc được",

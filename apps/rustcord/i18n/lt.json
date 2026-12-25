@@ -2946,6 +2946,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord naudoja Vencord arba BetterDiscord temos spalvas (--background-primary, --text-normal, --brand-experiment, …), jos nurodytą šriftą, jei jis įdiegtas šiame kompiuteryje, ir jos ekrano foną. Temos išdėstymo nukopijuoti negalima: RustCord piešia savo.",
   "RustCord {version} has no Windows installer yet": "RustCord {version} dar neturi „Windows“ diegimo programos",
   "RustCord {version} has no download for this system yet": "RustCord {version} dar neturi atsisiuntimo šiai sistemai",
+  "RustCord {version} is downloading…": "Atsisiunčiamas RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} įdiegtas. Perkrauk, kad užbaigtum.",
   "RustCord {version} is out": "Išleistas RustCord {version}",
   "RustCord {version} is ready": "RustCord {version} paruoštas",
   "RustCord {version}'s checksum file is unreadable": "RustCord {version} kontrolinės sumos failo nepavyksta perskaityti",

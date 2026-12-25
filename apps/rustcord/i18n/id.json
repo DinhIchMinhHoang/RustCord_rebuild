@@ -2834,6 +2834,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord memakai warna tema Vencord atau BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), font yang disebutkannya, jika terpasang di PC ini, dan wallpaper-nya. Tata letak tema tidak bisa disalin: RustCord menggambar tata letaknya sendiri.",
   "RustCord {version} has no Windows installer yet": "RustCord {version} belum punya penginstal Windows",
   "RustCord {version} has no download for this system yet": "RustCord {version} belum punya unduhan untuk sistem ini",
+  "RustCord {version} is downloading…": "RustCord {version} sedang diunduh…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} sudah terpasang. Mulai ulang untuk menyelesaikan.",
   "RustCord {version} is out": "RustCord {version} sudah rilis",
   "RustCord {version} is ready": "RustCord {version} siap",
   "RustCord {version}'s checksum file is unreadable": "File checksum RustCord {version} tidak terbaca",

@@ -37,6 +37,10 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 /// Settings → Accessibility → "Open and close animations".
 pub static ENABLED: AtomicBool = AtomicBool::new(true);
 
+/// Held by tests that write egui's global `RUBBER_BAND` (also through `apply_prefs`).
+#[cfg(test)]
+pub(crate) static RUBBER_BAND_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A layer with more shapes than this isn't copied for a closing animation
 /// (a whole settings page): it opens with motion and closes at once.
 const MAX_KEPT: usize = 3000;
@@ -775,5 +779,71 @@ mod tests {
         let (back, _, _) = spec.sample(true, (x, v), 0.0);
         assert!((back - x).abs() < 1e-5);
         assert!(spec.sample(true, (x, v), LONGEST).2);
+    }
+
+    #[test]
+    fn scroll_areas_rubber_band_and_spring_back() {
+        use egui::scroll_area::RUBBER_BAND;
+        let _flag = super::RUBBER_BAND_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        // (rows, wrapped in an outer area that can still scroll up, flag) ->
+        // the furthest the first row moved, where it ended, whether frames stopped.
+        fn wheel_up(rows: usize, nested: bool, on: bool) -> (f32, f32, bool) {
+            let ctx = egui::Context::default();
+            let (mut furthest, mut last, mut still) = (0.0f32, 0.0, false);
+            for frame in 0..200 {
+                RUBBER_BAND.store(on, Relaxed);
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                };
+                // Once only: egui repaints after any frame that had an event.
+                if frame == 0 {
+                    input.events.push(egui::Event::PointerMoved(egui::pos2(20.0, 20.0)));
+                }
+                if frame == 5 {
+                    input.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 60.0), modifiers: Default::default() });
+                }
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut list = |ui: &mut egui::Ui| {
+                            let out = egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
+                                let top = ui.label("row").rect.top();
+                                for _ in 1..rows {
+                                    ui.label("row");
+                                }
+                                top
+                            });
+                            // How far the first row is from where the offset puts it.
+                            last = out.inner - out.inner_rect.top() + out.state.offset.y;
+                        };
+                        if nested {
+                            let mut outer = egui::ScrollArea::vertical().id_salt("outer");
+                            if frame < 3 {
+                                outer = outer.vertical_scroll_offset(70.0);
+                            }
+                            outer.show(ui, |ui| {
+                                list(ui);
+                                ui.allocate_space(egui::vec2(10.0, 600.0));
+                            });
+                        } else {
+                            list(ui);
+                        }
+                    });
+                });
+                if frame >= 5 {
+                    furthest = furthest.max(last);
+                }
+                still = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay == std::time::Duration::MAX;
+            }
+            (furthest, last, still)
+        }
+        let (furthest, last, still) = wheel_up(50, false, true);
+        assert!(furthest > 5.0 && last.abs() < 0.5 && still, "{furthest} {last} {still}");
+        for (rows, nested, on) in [(2, false, true), (50, false, false), (50, true, true)] {
+            let (furthest, ..) = wheel_up(rows, nested, on);
+            assert!(furthest.abs() < 0.5, "{rows} {nested} {on}: {furthest}");
+        }
+        RUBBER_BAND.store(false, Relaxed);
     }
 }

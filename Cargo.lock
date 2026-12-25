@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.56"
+version = "0.4.57"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2009,8 +2009,6 @@ dependencies = [
 [[package]]
 name = "egui"
 version = "0.29.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53eafabcce0cb2325a59a98736efe0bf060585b437763f8c476957fb274bb974"
 dependencies = [
  "accesskit",
  "ahash",
@@ -5955,7 +5953,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.56"
+version = "0.4.57"
 dependencies = [
  "chrono",
  "discord",
@@ -6139,7 +6137,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.56"
+version = "0.4.57"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6200,7 +6198,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.56"
+version = "0.4.57"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",

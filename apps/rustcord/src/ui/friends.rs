@@ -1069,7 +1069,7 @@ impl RustCord {
                 y += 16.0;
             }
             if let (true, Some(s)) = (timer, start) {
-                p.text(pos2(x, y), Align2::LEFT_CENTER, crate::i18n::trf("{time} elapsed", &[("time", &clock(now - s))]), small, t.text_muted);
+                super::paint_tabular(&p, pos2(x, y), Align2::LEFT_CENTER, &crate::i18n::trf("{time} elapsed", &[("time", &clock(now - s))]), small, t.text_muted);
             }
             if let (true, Some(s), Some(e)) = (bar, start, end) {
                 let frac = ((now - s) as f32 / (e - s) as f32).clamp(0.0, 1.0);

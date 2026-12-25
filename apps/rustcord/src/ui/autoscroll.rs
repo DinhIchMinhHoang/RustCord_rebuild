@@ -14,6 +14,7 @@
 //! `leaving::link_clicked`), as in Chrome, where autoscroll never starts there.
 
 use eframe::egui::{self, Color32, Context, CursorIcon, Event, Id, Key, PointerButton, Pos2, RawInput, Rect, Shape, Stroke, Vec2};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Chromium's dead zone around the click (`kNoMiddleClickAutoscrollRadius`),
 /// per axis, in CSS pixels (egui points here).
@@ -42,6 +43,8 @@ pub struct Autoscroll {
     /// Where the pointer really is, for egui's next frame, once autoscroll
     /// ended outside of the input (nothing under the click scrolled).
     give_back: Option<Event>,
+    /// Rubber-band overscroll is switched off for the autoscroll under way.
+    held_band: bool,
 }
 
 struct Active {
@@ -159,6 +162,13 @@ impl Autoscroll {
     pub fn before_ui(&mut self, ctx: &Context) {
         // (The links this frame draws say again where they are.)
         ctx.data_mut(|d| d.remove::<Rect>(Id::new(LINK_AT)));
+        // Chrome's autoscroll stops at an end: no overscroll held there.
+        let active = self.on.is_some();
+        if active || self.held_band {
+            let reduced = crate::ui::REDUCED_MOTION.load(Relaxed);
+            eframe::egui::scroll_area::RUBBER_BAND.store(!active && !reduced, Relaxed);
+            self.held_band = active;
+        }
         let Some(a) = &mut self.on else { return };
         let delta = match a.axes {
             None => {

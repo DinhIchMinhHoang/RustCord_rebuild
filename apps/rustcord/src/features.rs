@@ -999,6 +999,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     use std::sync::atomic::Ordering::Relaxed;
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
     crate::ui::REDUCED_MOTION.store(reduced, Relaxed);
+    eframe::egui::scroll_area::RUBBER_BAND.store(!reduced, Relaxed);
     crate::ui::motion::ENABLED.store(prefs.open_animations, Relaxed);
     crate::ui::CHAT_TEXT.store(prefs.chat_font_size.clamp(12.0, 24.0).to_bits(), Relaxed);
     crate::ui::GROUP_SPACING.store(prefs.group_spacing.clamp(0.0, 24.0).to_bits(), Relaxed);
@@ -2160,6 +2161,7 @@ mod tests {
         assert!(zoom > prefs.zoom);
 
         prefs.typing_animation = 1;
+        let _flag = crate::ui::motion::RUBBER_BAND_TEST.lock().unwrap_or_else(|e| e.into_inner());
         super::apply_prefs(&prefs);
         let _ = ctx.run(Default::default(), |_| {});
         assert_eq!(ctx.zoom_factor(), zoom);

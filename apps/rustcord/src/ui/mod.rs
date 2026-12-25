@@ -34,6 +34,7 @@ pub mod select;
 pub mod motion;
 pub mod message_motion;
 pub mod press;
+mod juice;
 mod popups;
 mod media_viewer;
 pub mod process_viewer;
@@ -1625,6 +1626,51 @@ pub fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.fonts(|f| text_emoji_layout(f, &chars, font, false, |_, _, _| {}))
 }
 
+/// One line of a ticking timer: every digit sits centred in a cell as wide as
+/// the font's widest one, so it doesn't jitter (egui has no `tnum`). The text
+/// between digits is laid out whole, so sentences keep their kerning.
+pub(crate) struct Tabular {
+    parts: Vec<(f32, std::sync::Arc<egui::Galley>)>,
+    size: egui::Vec2,
+    color: Color32,
+}
+
+impl Tabular {
+    pub(crate) fn new(p: &egui::Painter, text: &str, font: FontId, color: Color32) -> Self {
+        let lay = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), color);
+        let cell = ('0'..='9').map(|c| lay(&c.to_string()).size().x).fold(0.0, f32::max);
+        let (mut parts, mut size) = (Vec::new(), egui::Vec2::ZERO);
+        let mut rest = text;
+        while !rest.is_empty() {
+            let digit = rest.starts_with(|c: char| c.is_ascii_digit());
+            let end = if digit { 1 } else { rest.find(|c: char| c.is_ascii_digit()).unwrap_or(rest.len()) };
+            let g = lay(&rest[..end]);
+            let w = if digit { cell } else { g.size().x };
+            size = vec2(size.x + w, size.y.max(g.size().y));
+            parts.push((size.x - w + (w - g.size().x) / 2.0, g));
+            rest = &rest[end..];
+        }
+        Self { parts, size, color }
+    }
+
+    pub(crate) fn size(&self) -> egui::Vec2 {
+        self.size
+    }
+
+    pub(crate) fn paint(self, p: &egui::Painter, pos: egui::Pos2, anchor: Align2) -> Rect {
+        let rect = anchor.anchor_size(pos, self.size);
+        for (x, g) in self.parts {
+            p.galley(rect.min + vec2(x, 0.0), g, self.color);
+        }
+        rect
+    }
+}
+
+/// `Painter::text` for a ticking timer.
+pub(crate) fn paint_tabular(p: &egui::Painter, pos: egui::Pos2, anchor: Align2, text: &str, font: FontId, color: Color32) -> Rect {
+    Tabular::new(p, text, font, color).paint(p, pos, anchor)
+}
+
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
 /// (Discord's `text-overflow: ellipsis`). Emoji and a letter's combining
 /// marks are never split.
@@ -2134,7 +2180,16 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
         Plate::Channel if hovered => 0.4,
         _ => 0.6,
     };
-    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
+    // It moves while the row is hovered or selected; the still until a frame is ready.
+    let moving = user.nameplate_animated_url().filter(|_| (hovered || selected) && animating()).and_then(|u| {
+        // (The `#` keeps the thumbnail tag out of the downloaded URL.)
+        crate::video::frame_uri(&crate::video::thumb_key(&format!("{u}#anim"), 400.0, 75.0), true)
+    });
+    let ready = |uri: String| match egui::Image::new(uri).load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+        _ => None,
+    };
+    if let Some(texture) = moving.and_then(&ready).or_else(|| ready(url)) {
         let aspect = texture.size.x.max(1.0) / texture.size.y.max(1.0);
         let img = Rect::from_min_max(pos2(rect.right() - rect.height() * aspect, rect.top()), rect.max);
         let shown = rect.intersect(img);
@@ -2892,7 +2947,8 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool, t: &Theme) -> Response {
     let bg = if *on { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.interactive_muted };
     ui.painter().rect_filled(rect, 12.0, bg);
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    let knob = Rect::from_center_size(pos2(x, rect.center().y), egui::Vec2::splat(18.0));
+    ui.painter().rect_filled(juice::squash(ui.ctx(), resp.id, resp.changed(), knob), 9.0, Color32::WHITE);
     switch_mark(ui, pos2(x, rect.center().y), *on, bg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -3447,5 +3503,21 @@ mod group_dm_icon_tests {
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), "bytes://group-dm-3.png", "an empty hash is no picture");
         group.icon = Some("abc".into());
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), format!("https://cdn.discordapp.com/channel-icons/{}/abc.png?size=64", 3u64 << 22));
+    }
+}
+
+#[cfg(test)]
+mod tabular_tests {
+    use eframe::egui::{self, pos2, Align2, Color32, FontId};
+
+    #[test]
+    fn timers_keep_their_width_as_digits_change() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.debug_painter();
+            let w = |s| super::paint_tabular(&p, pos2(0.0, 0.0), Align2::LEFT_TOP, s, FontId::proportional(13.0), Color32::WHITE).width();
+            assert_eq!(w("11:11"), w("00:00"));
+            assert_eq!(w("1:11 elapsed"), w("0:00 elapsed"));
+        });
     }
 }

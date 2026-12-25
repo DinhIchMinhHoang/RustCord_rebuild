@@ -1084,14 +1084,9 @@ impl RustCord {
                             let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
                             let font = FontId::proportional(11.5);
                             let p = ui.painter();
-                            let left = p.layout_no_wrap(clock(done), font.clone(), t.text_normal);
-                            let right = p.layout_no_wrap(clock(total), font, t.text_normal);
-                            let bar = Rect::from_min_max(
-                                pos2(row.left() + left.size().x + 8.0, row.center().y - 2.0),
-                                pos2(row.right() - right.size().x - 8.0, row.center().y + 2.0),
-                            );
-                            p.galley(pos2(row.left(), row.center().y - left.size().y / 2.0), left, t.text_normal);
-                            p.galley(pos2(row.right() - right.size().x, row.center().y - right.size().y / 2.0), right, t.text_normal);
+                            let left = super::paint_tabular(p, row.left_center(), egui::Align2::LEFT_CENTER, &clock(done), font.clone(), t.text_normal);
+                            let right = super::paint_tabular(p, row.right_center(), egui::Align2::RIGHT_CENTER, &clock(total), font, t.text_normal);
+                            let bar = Rect::from_min_max(pos2(left.right() + 8.0, row.center().y - 2.0), pos2(right.left() - 8.0, row.center().y + 2.0));
                             if bar.width() > 4.0 {
                                 p.rect_filled(bar, 2.0, overlay(0.2));
                                 let filled = Rect::from_min_size(bar.min, vec2(bar.width() * done as f32 / total as f32, bar.height()));

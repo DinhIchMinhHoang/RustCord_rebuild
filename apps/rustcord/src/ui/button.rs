@@ -293,7 +293,7 @@ impl<'a> Button<'a> {
             let (fill, edge, label) = (ease(0, fill), ease(1, edge), ease(2, label));
             let (fill, edge, label) = if self.enabled { (fill, edge, label) } else { (fill.gamma_multiply(0.5), edge.gamma_multiply(0.5), label.gamma_multiply(0.5)) };
             paint(ui.painter(), rect, self.size, fill, edge);
-            if self.loading {
+            if self.loading && super::interactions::spinner_shows(ui, resp.id.with("wait")) {
                 super::interactions::loading_dots(ui, rect.center(), label);
             } else {
                 paint_label(ui, rect, self.size, (self.icon, self.arrow, self.emoji), galley, label);

@@ -2951,6 +2951,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord використовує кольори оформлення Vencord або BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), шрифт, який воно вказує, якщо його встановлено на цьому комп'ютері, і його шпалери. Розмітку оформлення скопіювати не можна: RustCord малює свою.",
   "RustCord {version} has no Windows installer yet": "У RustCord {version} поки немає інсталятора для Windows",
   "RustCord {version} has no download for this system yet": "Для RustCord {version} поки немає завантаження для цієї системи",
+  "RustCord {version} is downloading…": "Завантажується RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} встановлено. Перезавантажте, щоб завершити.",
   "RustCord {version} is out": "Вийшов RustCord {version}",
   "RustCord {version} is ready": "RustCord {version} готовий",
   "RustCord {version}'s checksum file is unreadable": "Файл контрольної суми RustCord {version} не читається",

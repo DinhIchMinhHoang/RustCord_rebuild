@@ -236,9 +236,35 @@ fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
 /// The name of what's being dragged, following the pointer.
 fn drag_label(layer: &egui::Painter, t: &Theme, pos: egui::Pos2, label: String) {
     let g = layer.layout_no_wrap(label, bold_font(14.0), t.header_primary);
-    let bubble = Rect::from_min_size(pos + vec2(14.0, 6.0), g.size() + vec2(16.0, 8.0));
-    layer.rect(bubble, 6.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
-    layer.galley(bubble.min + vec2(8.0, 4.0), g, t.header_primary);
+    drag_card(layer, t, Rect::from_min_size(pos + vec2(14.0, 6.0), g.size() + vec2(24.0, 16.0)));
+    layer.galley(pos + vec2(26.0, 14.0), g, t.header_primary);
+}
+
+/// The raised card under whatever is being dragged.
+fn drag_card(p: &egui::Painter, t: &Theme, rect: Rect) {
+    p.add(super::popups::popup_shadow().as_shape(rect, 8.0));
+    p.rect(rect, 8.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
+}
+
+/// Moves what `ui` painted since `from` (a row whose top is `y` down its
+/// list) back toward where that row was, so a reorder slides it. `y` is
+/// within the list, so scrolling moves nothing. `slides`: off while a
+/// category folds, which already moves the rows below it.
+fn slide_row(ui: &Ui, from: egui::layers::ShapeIdx, key: egui::Id, y: f32, slides: bool) {
+    if !slides || !super::motion::enabled() {
+        return;
+    }
+    let off = super::motion::moved(ui.ctx(), key, Rect::from_min_size(pos2(0.0, y), egui::Vec2::ZERO), None).top() - y;
+    if off == 0.0 {
+        return;
+    }
+    let to = super::motion::mark(ui);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(ui.layer_id());
+        for i in from.0..to.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.translate(vec2(0.0, off)));
+        }
+    });
 }
 
 /// Red "N" mention badge in a list row (Discord's: no ring).
@@ -752,10 +778,9 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     };
     // The call's timer, left of the badge or pill; the hover buttons replace it.
     if let Some(secs) = right.call_secs.filter(|_| !show_buttons) {
-        let time = ui.painter().layout_no_wrap(super::elapsed_clock(secs * 1000), crate::style::medium(12.0), t.text_muted);
-        let x = inner.right() - reserve.max(8.0) - time.size().x;
-        reserve = reserve.max(8.0) + time.size().x + 6.0;
-        ui.painter().galley(pos2(x, inner.center().y - time.size().y / 2.0), time, t.text_muted);
+        let at = pos2(inner.right() - reserve.max(8.0), inner.center().y);
+        let time = super::paint_tabular(ui.painter(), at, Align2::RIGHT_CENTER, &super::elapsed_clock(secs * 1000), crate::style::medium(12.0), t.text_muted);
+        reserve = reserve.max(8.0) + time.width() + 6.0;
         if ui.is_rect_visible(rect) {
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
         }
@@ -1610,8 +1635,10 @@ impl RustCord {
             .fixed_pos(ghost.min)
             .interactable(false)
             .show(ui.ctx(), |ui| {
-                ui.set_opacity(0.8);
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                // (The card reaches past the area's own 40 px.)
+                ui.set_clip_rect(Rect::EVERYTHING);
+                drag_card(ui.painter(), t, rect.expand(8.0));
                 if let Some(color) = folder_color {
                     super::fill_squircle(ui.painter(), rect, color.gamma_multiply(0.4));
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
@@ -2201,6 +2228,8 @@ impl RustCord {
             Some(Ok(_)) => self.guild_pages.reorder_undo.clear(),
             None => {}
         }
+        let list_top = ui.min_rect().top();
+        let mut folding_above = false;
         for row in &rows {
             // How open this row is: rows a folded category hides slide shut.
             let k = match row {
@@ -2224,6 +2253,8 @@ impl RustCord {
             }
             // (Half-shut rows take no drops.)
             let (drops, voice_drops) = (targets.len(), voice_targets.len());
+            folding_above |= k < 1.0;
+            let (from, y) = (super::motion::mark(ui), ui.cursor().top() - list_top);
             folding(ui, k, 0.0, |ui| match row {
                 ChannelRow::Category { id, name } => {
                     // Discord: 16 px above a 24 px row, 14 px medium in --channels-default.
@@ -2585,6 +2616,13 @@ impl RustCord {
                     }
                 }
             });
+            let key = match row {
+                ChannelRow::Category { id, .. } | ChannelRow::Thread { id, .. } | ChannelRow::Channel { id, .. } => Some(*id),
+                ChannelRow::Pinned => None,
+            };
+            if let Some(id) = key {
+                slide_row(ui, from, egui::Id::new(("channel_slide", gid.0, id.0)), y, !folding_above);
+            }
             if k < 1.0 {
                 targets.truncate(drops);
                 voice_targets.truncate(voice_drops);
@@ -2756,7 +2794,9 @@ impl RustCord {
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
         order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
+        let list_top = ui.min_rect().top();
         for id in order {
+            let (from, y) = (super::motion::mark(ui), ui.cursor().top() - list_top);
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
             let name = self.store.label(c);
@@ -2898,6 +2938,7 @@ impl RustCord {
             if resp.secondary_clicked() {
                 menu_at = Some((id, resp.interact_pointer_pos().unwrap_or(rect.center())));
             }
+            slide_row(ui, from, egui::Id::new(("dm_slide", id.0)), y, true);
         }
         if let Some((id, at)) = menu_at {
             self.open_dm_menu(id, at);
@@ -3292,7 +3333,8 @@ impl RustCord {
             let nr = ui.interact(nub, ui.id().with(("panel_more", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             super::a11y(&mr, egui::WidgetType::Button, crate::i18n::tr(tip));
             super::a11y(&nr, egui::WidgetType::Button, crate::i18n::tr(more));
-            ui.painter().rect_filled(main, left_half(8.0), fill(on, mr.hovered()));
+            let face = super::juice::squash(ui.ctx(), mr.id, mr.clicked(), main);
+            ui.painter().rect_filled(face, left_half(8.0), fill(on, mr.hovered()));
             ui.painter().rect_filled(nub, right_half(8.0), fill(on, nr.hovered() || open));
             let c = if on { MUTED_RED } else { icon_c(mr.hovered()) };
             // Discord's slashed mic / headset while muted / deafened.

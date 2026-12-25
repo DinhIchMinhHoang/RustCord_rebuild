@@ -1416,16 +1416,20 @@ impl RustCord {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.add(egui::Label::new(RichText::new(name).font(bold_font(14.0)).color(t.header_primary)).truncate());
-                                let sub = match start {
+                                match start {
                                     Some(s) => {
                                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
                                         let secs = now.saturating_sub(*s) / 1000;
                                         ui.ctx().request_repaint_after(Duration::from_secs(1));
-                                        format!("{} {}:{:02}:{:02}", crate::style::icon::GAME, secs / 3600, secs / 60 % 60, secs % 60)
+                                        let sub = format!("{} {}:{:02}:{:02}", crate::style::icon::GAME, secs / 3600, secs / 60 % 60, secs % 60);
+                                        let sub = crate::ui::Tabular::new(ui.painter(), &sub, icon_font(12.5), crate::voice_call::VOICE_GREEN);
+                                        let (r, _) = ui.allocate_exact_size(sub.size(), Sense::hover());
+                                        sub.paint(ui.painter(), r.min, egui::Align2::LEFT_TOP);
                                     }
-                                    None => verb.to_string(),
-                                };
-                                ui.label(RichText::new(sub).font(icon_font(12.5)).color(crate::voice_call::VOICE_GREEN));
+                                    None => {
+                                        ui.label(RichText::new(*verb).font(icon_font(12.5)).color(crate::voice_call::VOICE_GREEN));
+                                    }
+                                }
                             });
                         });
                     }

@@ -536,7 +536,8 @@ impl RustCord {
             }
             match right {
                 Right::Text(s) => {
-                    ui.painter().text(pos2(right_edge, y), Align2::RIGHT_CENTER, s, bold_font(14.0), t.text_normal);
+                    // (Tabular: the timeout row counts down.)
+                    crate::ui::paint_tabular(ui.painter(), pos2(right_edge, y), Align2::RIGHT_CENTER, &s, bold_font(14.0), t.text_normal);
                 }
                 Right::Error(s) => {
                     ui.painter().text(pos2(right_edge, y), Align2::RIGHT_CENTER, s, bold_font(14.0), t.danger);

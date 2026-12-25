@@ -2949,6 +2949,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord 会使用 Vencord 或 BetterDiscord 主题的颜色（--background-primary、--text-normal、--brand-experiment、…）、主题指定的字体（如果这台电脑上已安装）以及它的壁纸。主题的布局无法照搬：RustCord 会绘制自己的布局。",
   "RustCord {version} has no Windows installer yet": "RustCord {version} 暂无 Windows 安装程序",
   "RustCord {version} has no download for this system yet": "RustCord {version} 暂无适用于此系统的下载",
+  "RustCord {version} is downloading…": "正在下载 RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} 已安装。重启以完成更新。",
   "RustCord {version} is out": "RustCord {version} 已发布",
   "RustCord {version} is ready": "RustCord {version} 已就绪",
   "RustCord {version}'s checksum file is unreadable": "RustCord {version} 的校验和文件无法读取",

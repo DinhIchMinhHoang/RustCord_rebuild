@@ -274,12 +274,12 @@ beside profile connections and in "Member Since") are from [Simple Icons](https:
 The logos themselves remain trademarks of their owners; RustCord only uses them
 to say which service an account is on, as Discord does.
 
-## eframe, egui_glow, egui-winit and epaint
+## eframe, egui, egui_glow, egui-winit and epaint
 
-`crates/vendor/eframe`, `crates/vendor/egui_glow`, `crates/vendor/egui-winit` and
-`crates/vendor/epaint` are [eframe, egui_glow, egui-winit and epaint](https://github.com/emilk/egui)
+`crates/vendor/eframe`, `crates/vendor/egui`, `crates/vendor/egui_glow`, `crates/vendor/egui-winit` and
+`crates/vendor/epaint` are [eframe, egui, egui_glow, egui-winit and epaint](https://github.com/emilk/egui)
 0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
-each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
+each folder). egui is unchanged; the others are changed so text looks as it does in Chrome and so the window costs less CPU:
 
 - eframe (`src/native/glow_integration.rs`): a frame that would look the same as the one on
   screen is not tessellated, drawn or presented again (and the next frame waits for the

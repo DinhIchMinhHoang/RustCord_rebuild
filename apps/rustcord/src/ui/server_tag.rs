@@ -413,7 +413,8 @@ impl RustCord {
         p.rect_filled(sw, 12.0, track);
         p.rect_stroke(sw.shrink(0.5), 12.0, Stroke::new(1.0_f32, modc(0.12)));
         let knob = pos2(egui::lerp((sw.left() + 12.0)..=(sw.right() - 12.0), how_on), sw.center().y);
-        p.circle_filled(knob, 8.0, Color32::WHITE);
+        let face = Rect::from_center_size(knob, egui::Vec2::splat(16.0));
+        p.rect_filled(super::super::juice::squash(ui.ctx(), sw_resp.id, sw_resp.clicked(), face), 8.0, Color32::WHITE);
         super::super::switch_mark(ui, knob, d.enabled, track);
         y += 48.0 + 40.0;
 

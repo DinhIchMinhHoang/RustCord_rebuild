@@ -783,6 +783,24 @@ fn new_pill(painter: &egui::Painter, right: f32, y: f32) {
     painter.galley(pos2(pill.left() + 1.0, pill.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
 }
 
+/// While the number kept under `key` is changing: what it was, and how far
+/// (0 to 1) it has rolled to `count`. Nothing on its first paint.
+fn rolling_from(ctx: &egui::Context, key: egui::Id, count: u64) -> Option<(u64, f32)> {
+    let pass = ctx.cumulative_pass_nr();
+    let kept = ctx.data(|d| d.get_temp::<(u64, u64, u64)>(key)).filter(|k| pass <= k.0 + 1);
+    let was = match kept {
+        Some((_, now, was)) if now == count => was,
+        Some((_, now, _)) => {
+            super::motion::start(ctx, key.with("roll"));
+            now
+        }
+        None => count,
+    };
+    ctx.data_mut(|d| d.insert_temp(key, (pass, count, was)));
+    let k = super::motion::timed(ctx, key.with("roll"), 0.2, super::motion::EASE_OUT);
+    (was != count && k < 1.0).then_some((was, k))
+}
+
 /// Where the "who reacted" lookup for a reaction is kept (a changed count
 /// asks again).
 fn reactors_tag(msg: Id, emoji: &ReactionEmoji, count: u32, burst: bool) -> String {
@@ -3698,7 +3716,11 @@ impl RustCord {
             State::Working | State::Downloading { .. } => {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add(egui::Spinner::new().size(14.0).color(t.text_muted));
+                    if super::interactions::spinner_shows(ui, egui::Id::new(("translate_wait", m.id.0))) {
+                        ui.add(egui::Spinner::new().size(14.0).color(t.text_muted));
+                    } else {
+                        ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    }
                     let text = match state {
                         State::Downloading { language: l, done, total } => {
                             let mb = |b: &u64| format!("{:.1}", *b as f64 / 1_048_576.0);
@@ -3776,7 +3798,7 @@ impl RustCord {
                 // Play / pause.
                 let play = Rect::from_center_size(pos2(bar.left() + 20.0, bar.center().y), vec2(28.0, 28.0));
                 let pr = ui.interact(play, egui::Id::new(("audio_play", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if st.loading {
+                if st.loading && super::interactions::spinner_shows(ui, egui::Id::new(("audio_wait", &a.url))) {
                     egui::Spinner::new().size(16.0).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
                 } else {
                     let g = if st.playing { icon::PAUSE } else { icon::PLAY };
@@ -3877,7 +3899,7 @@ impl RustCord {
             gradient_disc(ui.painter(), play.center(), radius, dim(top), dim(bottom));
             if pressed { shade(0x949cf7) } else { Color32::WHITE }
         };
-        if st.loading {
+        if st.loading && super::interactions::spinner_shows(ui, egui::Id::new(("voice_wait", &a.url))) {
             egui::Spinner::new().size(16.0).color(icon_colour).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
         } else {
             let glyph = if st.playing { icon::PAUSE } else { icon::PLAY };
@@ -3910,7 +3932,7 @@ impl RustCord {
         let left = if started { (length - progress * length).max(0.0) } else { length };
         let time = crate::audio::fmt_time(std::time::Duration::from_secs(left.ceil() as u64));
         let time_colour = t.interactive_normal.lerp_to_gamma(Color32::WHITE, lit);
-        ui.painter().text(pos2(wave.right() + 12.0, card.center().y), Align2::LEFT_CENTER, time, time_font, time_colour);
+        super::paint_tabular(ui.painter(), pos2(wave.right() + 12.0, card.center().y), Align2::LEFT_CENTER, &time, time_font, time_colour);
 
         // Bars: 2 px wide every 6 px, 22 px tall at full loudness. Before it starts every bar
         // is grey; then the played ones are bright and the rest faint (white over pale
@@ -4117,7 +4139,7 @@ impl RustCord {
     /// shows, then its emoji, then its count as it widens for it).
     /// One reaction chip: the plain reactions, or (`burst`) the Super
     /// Reactions in the emoji's colours with Discord's glow.
-    fn reaction_chip(&self, ui: &mut Ui, r: &Reaction, burst: bool, pop: Option<super::message_motion::Pop>) -> Response {
+    fn reaction_chip(&self, ui: &mut Ui, msg: Id, r: &Reaction, burst: bool, pop: Option<super::message_motion::Pop>) -> Response {
         let font = bold_font(14.0);
         let (count, me) = if burst { (r.count_details.burst, r.me_burst) } else { (r.normal_count(), r.me) };
         let galley = ui.painter().layout_no_wrap(count.to_string(), font, Color32::PLACEHOLDER);
@@ -4148,15 +4170,34 @@ impl RustCord {
         }
         ui.painter().rect(rect, 8.0, fill.gamma_multiply(p.pill), Stroke::new(1.0_f32, border.gamma_multiply(p.pill)));
         let icon = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(20.0, 20.0));
+        let press_id = egui::Id::new(("reaction_press", msg.0, super::message_motion::emoji_key(&r.emoji), burst));
+        let squashed = super::juice::squash(ui.ctx(), press_id, resp.clicked(), icon);
         let tint = Color32::WHITE.gamma_multiply(p.emoji);
         match (r.emoji.id, r.emoji.name.as_deref()) {
-            (Some(id), _) => egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint).paint_at(ui, icon),
-            (None, Some(name)) => egui::Image::new(twemoji_url(name)).tint(tint).paint_at(ui, icon),
+            (Some(id), _) => egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint).paint_at(ui, squashed),
+            (None, Some(name)) => egui::Image::new(twemoji_url(name)).tint(tint).paint_at(ui, squashed),
             _ => {}
         }
         let text_pos = pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0);
         // (Cut to the pill while it widens for the count.)
-        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley_with_override_text_color(text_pos, galley, text_color.gamma_multiply(p.count));
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let color = text_color.gamma_multiply(p.count);
+        let key = egui::Id::new(("reaction_roll", msg.0, super::message_motion::emoji_key(&r.emoji), burst));
+        match rolling_from(ui.ctx(), key, count as u64) {
+            // Only the digits that changed roll: up for more, down for fewer.
+            Some((was, k)) => {
+                let (old, new) = (was.to_string(), count.to_string());
+                let same = if old.len() == new.len() { old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count() } else { 0 };
+                let lay = |s: &str| painter.layout_no_wrap(s.to_owned(), bold_font(14.0), Color32::PLACEHOLDER);
+                let head = lay(&new[..same]);
+                let x = text_pos.x + head.size().x;
+                painter.galley_with_override_text_color(text_pos, head, color);
+                let h = galley.size().y * if count as u64 > was { 1.0 } else { -1.0 };
+                painter.galley_with_override_text_color(pos2(x, text_pos.y - h * k), lay(&old[same..]), color.gamma_multiply(1.0 - k));
+                painter.galley_with_override_text_color(pos2(x, text_pos.y + h * (1.0 - k)), lay(&new[same..]), color.gamma_multiply(k));
+            }
+            None => painter.galley_with_override_text_color(text_pos, galley, color),
+        }
         resp.on_hover_cursor(CursorIcon::PointingHand)
     }
 
@@ -5123,7 +5164,11 @@ impl RustCord {
             }
             if m.meta.uploading > 0 {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    if super::interactions::spinner_shows(ui, egui::Id::new(("upload_wait", m.id.0))) {
+                        ui.spinner();
+                    } else {
+                        ui.allocate_exact_size(egui::Vec2::splat(ui.spacing().interact_size.y), Sense::hover());
+                    }
                     let n = m.meta.uploading;
                     ui.label(RichText::new(if n == 1 { crate::i18n::tr("Uploading 1 file…").to_string() } else { crate::i18n::trf("Uploading {n} files…", &[("n", &n)]) }).color(t.text_muted));
                 });
@@ -5269,7 +5314,7 @@ impl RustCord {
                 let chips = m.reactions.iter().flat_map(|r| [(r, true), (r, false)]).filter(|(r, burst)| if *burst { r.count_details.burst > 0 } else { r.normal_count() > 0 });
                 for (r, burst) in chips {
                     let pop = popping.then(|| self.message_motion.borrow().pop(m.id, super::message_motion::emoji_key(&r.emoji), now)).flatten();
-                    let chip = self.reaction_chip(ui, r, burst, pop);
+                    let chip = self.reaction_chip(ui, m.id, r, burst, pop);
                     if chip.secondary_clicked() {
                         let frame = ui.ctx().cumulative_pass_nr();
                         ui.data_mut(|d| d.insert_temp(egui::Id::new("reaction_context"), (m.id, frame, r.emoji.clone())));
@@ -5377,7 +5422,7 @@ impl RustCord {
                 let most = ((ui.available_width() - 280.0) / 58.0).floor().max(1.0) as usize;
                 let chips = m.reactions.iter().flat_map(|r| [(r, true), (r, false)]).filter(|(r, burst)| if *burst { r.count_details.burst > 0 } else { r.normal_count() > 0 });
                 for (r, burst) in chips.take(most) {
-                    let chip = self.reaction_chip(ui, r, burst, None);
+                    let chip = self.reaction_chip(ui, m.id, r, burst, None);
                     if chip.clicked() {
                         actions.push(UiAction::React { channel: ch, msg: m.id, emoji: r.emoji.clone(), burst, location: FORUM_TOOLBAR });
                     }
@@ -6488,12 +6533,19 @@ impl RustCord {
                         let ready = !draft.trim().is_empty() || has_uploads;
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
                         ui.painter().rect_filled(sq, 8.0, if !ready { t.accent.gamma_multiply(0.4) } else if b.hovered() { t.accent_hover() } else { t.accent });
-                        let c = r.center();
+                        let clicked = b.clicked() && ready;
+                        let flying = super::juice::plane(ui.ctx(), b.id.with("fly"), clicked);
+                        let c = r.center() + vec2(flying.map_or(0.0, |f| f.0), 0.0);
                         let plane = [c + vec2(-7.0, -7.0), c + vec2(8.0, 0.0), c + vec2(-7.0, 7.0), c + vec2(-4.0, 0.0)];
-                        let ink = if ready { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 120) };
+                        let ink = match flying {
+                            Some((_, alpha)) => Color32::WHITE.gamma_multiply(alpha),
+                            None if ready => Color32::WHITE,
+                            None => crate::style::rgba(255, 255, 255, 120),
+                        };
                         ui.painter().add(Shape::convex_polygon(vec![plane[0], plane[1], plane[3]], ink, Stroke::NONE));
                         ui.painter().add(Shape::convex_polygon(vec![plane[3], plane[1], plane[2]], ink, Stroke::NONE));
-                        send_clicked = b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Send Message")).clicked() && ready;
+                        b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Send Message"));
+                        send_clicked = clicked;
                     }
                     ui.add_space(12.0);
                     edit
@@ -6750,13 +6802,13 @@ impl RustCord {
         let flash = self.slowmode_flash.filter(|(c, at)| *c == ch && at.elapsed().as_secs_f32() < 1.0);
         let color = if flash.is_some() { t.danger } else { t.text_muted };
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("slowmode", ch.0)))).with_clip_rect(band);
-        let galley = p.layout_no_wrap(label, crate::style::medium(12.0), color);
+        let label = super::Tabular::new(&p, &label, crate::style::medium(12.0), color);
         // (Right-aligned, 16 px in; a 12 px timer, 4 px, the text.)
         let right = band.right() - 16.0;
-        let text_left = right - galley.size().x;
+        let text_left = right - label.size().x;
         let y = band.center().y;
         p.text(pos2(text_left - 4.0 - 6.0, y), Align2::CENTER_CENTER, icon::TIMER, icon_font(12.0), color);
-        p.galley(pos2(text_left, y - galley.size().y / 2.0), galley, color);
+        label.paint(&p, pos2(right, y), Align2::RIGHT_CENTER);
         let hit = Rect::from_min_max(pos2(text_left - 22.0, band.top()), pos2(right, band.bottom()));
         let tip = match interval {
             s if s >= 3600 && s % 3600 == 0 => crate::i18n::trf("Slowmode is enabled. Members can send one message every {hours} hours", &[("hours", &(s / 3600))]),
@@ -7009,6 +7061,7 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(if moderates && clicked_emoji.is_some() { 264.0 } else { 204.0 });
                         ui.spacing_mut().item_spacing.y = 1.0;
+                        let from = super::motion::mark(ui);
                         if live {
                             // Frequently used reactions and "Add Reaction", where you
                             // may add new ones (Discord leaves both out elsewhere).
@@ -7150,6 +7203,7 @@ impl RustCord {
                         if menu_row(ui, &t, icon::ID, "Copy Message ID", false, false).clicked() {
                             choice = Some(Choice::CopyId);
                         }
+                        super::juice::cascade(ui, egui::Id::new("message_context_menu"), from);
                     });
             });
 

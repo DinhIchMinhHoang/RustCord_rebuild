@@ -2940,6 +2940,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "Το RustCord χρησιμοποιεί τα χρώματα ενός θέματος Vencord ή BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), τη γραμματοσειρά που ορίζει, αν είναι εγκατεστημένη σε αυτόν τον υπολογιστή, και την ταπετσαρία του. Η διάταξη ενός θέματος δεν αντιγράφεται: το RustCord σχεδιάζει τη δική του.",
   "RustCord {version} has no Windows installer yet": "Το RustCord {version} δεν έχει ακόμη πρόγραμμα εγκατάστασης για Windows",
   "RustCord {version} has no download for this system yet": "Το RustCord {version} δεν έχει ακόμη λήψη για αυτό το σύστημα",
+  "RustCord {version} is downloading…": "Γίνεται λήψη του RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "Το RustCord {version} εγκαταστάθηκε. Κάνε επανεκκίνηση για ολοκλήρωση.",
   "RustCord {version} is out": "Κυκλοφόρησε το RustCord {version}",
   "RustCord {version} is ready": "Το RustCord {version} είναι έτοιμο",
   "RustCord {version}'s checksum file is unreadable": "Το αρχείο αθροίσματος ελέγχου του RustCord {version} δεν είναι αναγνώσιμο",

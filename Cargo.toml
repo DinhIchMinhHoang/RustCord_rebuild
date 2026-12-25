@@ -7,7 +7,7 @@ members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates
 default-members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.4.56"
+version = "0.4.57"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -45,3 +45,7 @@ egui-winit = { path = "crates/vendor/egui-winit" }
 # rounded to whole pixels, GPOS kerning, and shaped, right-to-left Arabic and
 # Hebrew (see crates/vendor/epaint/src/text).
 epaint = { path = "crates/vendor/epaint" }
+# egui 0.29.1 with rubber-band overscroll (see
+# crates/vendor/egui/src/containers/scroll_area.rs), vendored also so the patched
+# epaint above is the one it builds against.
+egui = { path = "crates/vendor/egui" }

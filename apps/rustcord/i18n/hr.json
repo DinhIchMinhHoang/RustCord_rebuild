@@ -2928,6 +2928,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord koristi boje teme za Vencord ili BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), font koji navodi, ako je instaliran na ovom računalu, i njezinu pozadinsku sliku. Raspored teme ne može se kopirati: RustCord crta svoj.",
   "RustCord {version} has no Windows installer yet": "RustCord {version} još nema Windows instalacijski program",
   "RustCord {version} has no download for this system yet": "RustCord {version} još nema preuzimanje za ovaj sustav",
+  "RustCord {version} is downloading…": "RustCord {version} se preuzima…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} je instaliran. Ponovno pokreni za dovršetak.",
   "RustCord {version} is out": "Izašao je RustCord {version}",
   "RustCord {version} is ready": "RustCord {version} je spreman",
   "RustCord {version}'s checksum file is unreadable": "Datoteka kontrolnog zbroja RustCorda {version} nije čitljiva",

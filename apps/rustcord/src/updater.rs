@@ -88,7 +88,10 @@ pub enum Status {
     Ready(String),
     /// Out, for a copy that doesn't update itself: it's on the release page.
     Available(String),
+    /// Downloading or installing a version that is out failed.
     Failed(String),
+    /// Finding out whether a version is out failed (offline, say).
+    CheckFailed(String),
 }
 
 impl Status {
@@ -104,6 +107,8 @@ pub struct Updater {
     /// "Get beta updates".
     beta: bool,
     check_now: Sender<()>,
+    /// The login screen's early check was asked for.
+    early: bool,
     /// None for a copy that wasn't installed: it only says when a new
     /// version is out.
     install: Option<Install>,
@@ -129,7 +134,7 @@ impl Updater {
         let version = pretend.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let (check_now, wake) = std::sync::mpsc::channel();
         let enabled = switched_on(install.is_some());
-        let mut updater = Self { status: Arc::new(Mutex::new(Status::Idle)), enabled, beta: betas_on(), check_now, install, unstarted: Some((wake, ctx.clone(), version, first)) };
+        let mut updater = Self { status: Arc::new(Mutex::new(Status::Idle)), enabled, beta: betas_on(), check_now, early: false, install, unstarted: Some((wake, ctx.clone(), version, first)) };
         // A copy that only looks starts nothing until that's switched on.
         if updater.install.is_some() || enabled {
             updater.spawn();
@@ -201,6 +206,21 @@ impl Updater {
         if (self.install.is_some() || self.enabled) && !self.status().busy() {
             let _ = self.check_now.send(());
         }
+    }
+
+    /// The login screen's check, once: a few seconds in rather than after
+    /// [`FIRST_CHECK`], since an old version may be what keeps it from
+    /// logging in. Nothing while the switch is off.
+    pub fn check_early(&mut self) {
+        if self.early || !self.enabled {
+            return;
+        }
+        self.early = true;
+        let check = self.check_now.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = check.send(());
+        });
     }
 
     /// The title bar's button: Some(true) when an update is ready (or, for a
@@ -530,14 +550,18 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
                 // (A version found out stays out.)
                 Err(e) => {
                     log::warn!("updater: {e}");
-                    set(out.map_or(Status::Failed(e), Status::Available));
+                    set(out.map_or(Status::CheckFailed(e), Status::Available));
                 }
             }
             continue;
         };
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
-        match runtime.block_on(update(&client, install, &installed, betas_on(), &set)) {
+        let result = runtime.block_on(async {
+            let found = latest(&client, betas_on()).await.map_err(|e| (Status::CheckFailed as fn(String) -> Status, e))?;
+            update(&client, install, &installed, found, &set).await.map_err(|e| (Status::Failed as _, e))
+        });
+        match result {
             Ok(Some(version)) => {
                 log::info!("updater: RustCord {version} is installed and starts next time");
                 installed = version.clone();
@@ -545,9 +569,9 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
             }
             // (An update that is ready stays ready.)
             Ok(None) => set(ready.map_or_else(|| Status::UpToDate(chrono::Local::now()), Status::Ready)),
-            Err(e) => {
+            Err((failed, e)) => {
                 log::warn!("updater: {e}");
-                set(ready.map_or(Status::Failed(e), Status::Ready));
+                set(ready.map_or_else(|| failed(e), Status::Ready));
             }
         }
     }
@@ -640,8 +664,7 @@ pub fn is_release_page(url: &str) -> bool {
 
 /// Install the latest release (with `betas`, the newest beta or release) if
 /// it is newer than `installed`: its version when it was.
-async fn update(client: &reqwest::Client, install: &Install, installed: &str, betas: bool, set: &impl Fn(Status)) -> Result<Option<String>, String> {
-    let (version, release) = latest(client, betas).await?;
+async fn update(client: &reqwest::Client, install: &Install, installed: &str, (version, release): (String, serde_json::Value), set: &impl Fn(Status)) -> Result<Option<String>, String> {
     if !newer(&version, installed) {
         return Ok(None);
     }

@@ -2945,6 +2945,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "A RustCord egy Vencord vagy BetterDiscord téma színeit (--background-primary, --text-normal, --brand-experiment, …), az általa megnevezett betűtípust, ha telepítve van ezen a gépen, és a háttérképét használja. A téma elrendezése nem másolható: a RustCord a sajátját rajzolja.",
   "RustCord {version} has no Windows installer yet": "A RustCord {version} verzióhoz még nincs Windows-telepítő",
   "RustCord {version} has no download for this system yet": "A RustCord {version} verzióhoz még nincs letöltés ehhez a rendszerhez",
+  "RustCord {version} is downloading…": "A RustCord {version} letöltése folyamatban…",
+  "RustCord {version} is installed. Restart to finish.": "A RustCord {version} telepítve. A befejezéshez indítsd újra.",
   "RustCord {version} is out": "Megjelent a RustCord {version}",
   "RustCord {version} is ready": "A RustCord {version} készen áll",
   "RustCord {version}'s checksum file is unreadable": "A RustCord {version} ellenőrzőösszeg-fájlja nem olvasható",

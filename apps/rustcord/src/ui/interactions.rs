@@ -174,6 +174,26 @@ fn new_nonce() -> String {
     Id::from_timestamp_ms(now).0.to_string()
 }
 
+/// A wait shorter than this shows no spinner: it would only flash.
+const SPINNER_DELAY: f64 = 0.3;
+
+fn spinner_due(since: f64, now: f64) -> bool {
+    now - since >= SPINNER_DELAY
+}
+
+/// Whether the wait kept under `id` has lasted long enough for its spinner.
+/// Call it each frame the wait is on screen; a frame without starts it over.
+pub fn spinner_shows(ui: &Ui, id: egui::Id) -> bool {
+    let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
+    let since = ui.data(|d| d.get_temp::<(u64, f64)>(id)).filter(|(last, _)| pass <= last + 1).map_or(now, |(_, since)| since);
+    ui.data_mut(|d| d.insert_temp(id, (pass, since)));
+    let due = spinner_due(since, now);
+    if !due {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(SPINNER_DELAY - (now - since)));
+    }
+    due
+}
+
 /// Discord's three pulsing dots (a button or form waiting for its app).
 pub fn loading_dots(ui: &Ui, center: egui::Pos2, color: Color32) {
     let time = ui.input(|i| i.time);
@@ -408,7 +428,7 @@ impl RustCord {
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), if on { Sense::click() } else { Sense::hover() });
                         let fill = if b.hovered() && on { t.accent_hover() } else { t.accent };
                         ui.painter().rect(r, 8.0, fill.gamma_multiply(if on || busy { 1.0 } else { 0.5 }), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
-                        if busy {
+                        if busy && spinner_shows(ui, b.id.with("wait")) {
                             loading_dots(ui, r.center(), Color32::WHITE);
                         } else {
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Submit"), medium(16.0), Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.6 }));
@@ -829,6 +849,13 @@ mod tests {
     fn input(v: Value) -> Field {
         let c: Component = serde_json::from_value(v).unwrap();
         text_field(&c, None, String::new(), None, true)
+    }
+
+    #[test]
+    fn spinner_waits_300ms() {
+        assert!(!spinner_due(10.0, 10.0));
+        assert!(!spinner_due(10.0, 10.29));
+        assert!(spinner_due(10.0, 10.31));
     }
 
     #[test]

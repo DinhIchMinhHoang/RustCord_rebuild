@@ -527,9 +527,18 @@ impl User {
 
     /// Still image of the user's nameplate, if they have one.
     pub fn nameplate_url(&self) -> Option<String> {
+        self.nameplate_file("static.png")
+    }
+
+    /// The nameplate's moving picture (APNG with alpha).
+    pub fn nameplate_animated_url(&self) -> Option<String> {
+        self.nameplate_file("img.png")
+    }
+
+    fn nameplate_file(&self, file: &str) -> Option<String> {
         let np = self.collectibles.as_ref()?.nameplate.as_ref().filter(|n| !n.asset.is_empty())?;
-        let asset = if np.asset.ends_with('/') { np.asset.clone() } else { format!("{}/", np.asset) };
-        Some(format!("https://cdn.discordapp.com/assets/collectibles/{asset}static.png"))
+        let slash = if np.asset.ends_with('/') { "" } else { "/" };
+        Some(format!("https://cdn.discordapp.com/assets/collectibles/{}{slash}{file}", np.asset))
     }
 
     /// The nameplate's palette colour (Discord's dark-theme background, 0xRRGGBB):
@@ -2047,6 +2056,14 @@ mod poll_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn a_nameplate_has_a_still_and_a_moving_picture() {
+        let u = User { collectibles: Some(Collectibles { nameplate: Some(Nameplate { asset: "nameplates/x/y".into(), ..Default::default() }) }), ..Default::default() };
+        assert_eq!(u.nameplate_url().unwrap(), "https://cdn.discordapp.com/assets/collectibles/nameplates/x/y/static.png");
+        assert_eq!(u.nameplate_animated_url().unwrap(), "https://cdn.discordapp.com/assets/collectibles/nameplates/x/y/img.png");
+        assert_eq!(User::default().nameplate_animated_url(), None);
+    }
 
     #[test]
     fn a_voice_message_carries_its_length_and_waveform() {

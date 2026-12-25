@@ -2925,6 +2925,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord folosește culorile unei teme Vencord sau BetterDiscord (--background-primary, --text-normal, --brand-experiment, …), fontul pe care îl indică, dacă e instalat pe acest PC, și imaginea ei de fundal. Aspectul unei teme nu poate fi copiat: RustCord îl desenează pe al său.",
   "RustCord {version} has no Windows installer yet": "RustCord {version} nu are încă un program de instalare Windows",
   "RustCord {version} has no download for this system yet": "RustCord {version} nu are încă o descărcare pentru acest sistem",
+  "RustCord {version} is downloading…": "Se descarcă RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "RustCord {version} este instalat. Repornește pentru a finaliza.",
   "RustCord {version} is out": "A apărut RustCord {version}",
   "RustCord {version} is ready": "RustCord {version} este gata",
   "RustCord {version}'s checksum file is unreadable": "Fișierul de sumă de control al RustCord {version} nu poate fi citit",

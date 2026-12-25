@@ -656,6 +656,7 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(W);
                         ui.spacing_mut().item_spacing.y = 2.0;
+                        let from = super::motion::mark(ui);
                         let mut other = false;
                         if has(discord::model::permissions::ATTACH_FILES) {
                             let r = menu_row(ui, &t, Some(GLYPH_UPLOAD), "Upload a File", false, W);
@@ -715,6 +716,7 @@ impl RustCord {
                             sub_open = false;
                         }
                         sched_row = r.rect;
+                        super::juice::cascade(ui, egui::Id::new("plus_menu"), from);
                     });
             });
         let mut sub_rect = Rect::NOTHING;

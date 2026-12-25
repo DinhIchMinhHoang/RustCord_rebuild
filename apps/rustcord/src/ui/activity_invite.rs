@@ -363,7 +363,7 @@ impl RustCord {
                 Info::Timer { glyph, start, end } => {
                     ui.painter().text(pos2(x, ty + 8.0), Align2::LEFT_CENTER, *glyph, icon_font(12.0), SECONDARY);
                     let elapsed = end.map_or(now, |e| e.min(now)).saturating_sub(*start) / 1000;
-                    ui.painter().text(pos2(x + 16.0, ty + 8.0), Align2::LEFT_CENTER, clock(elapsed), FontId::proportional(12.0), SECONDARY);
+                    super::paint_tabular(ui.painter(), pos2(x + 16.0, ty + 8.0), Align2::LEFT_CENTER, &clock(elapsed), FontId::proportional(12.0), SECONDARY);
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000 - now % 1000));
                 }
                 Info::Party { seats, text } => {

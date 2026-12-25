@@ -2948,6 +2948,8 @@
   "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord ใช้สีของธีม Vencord หรือ BetterDiscord (--background-primary, --text-normal, --brand-experiment, …) ฟอนต์ที่ธีมระบุ หากติดตั้งไว้ในพีซีเครื่องนี้ และวอลเปเปอร์ของธีม แต่คัดลอกเลย์เอาต์ของธีมไม่ได้ เพราะ RustCord วาดเลย์เอาต์ของตัวเอง",
   "RustCord {version} has no Windows installer yet": "RustCord {version} ยังไม่มีตัวติดตั้ง Windows",
   "RustCord {version} has no download for this system yet": "RustCord {version} ยังไม่มีไฟล์ดาวน์โหลดสำหรับระบบนี้",
+  "RustCord {version} is downloading…": "กำลังดาวน์โหลด RustCord {version}…",
+  "RustCord {version} is installed. Restart to finish.": "ติดตั้ง RustCord {version} แล้ว รีสตาร์ทเพื่อให้เสร็จสิ้น",
   "RustCord {version} is out": "RustCord {version} ออกแล้ว",
   "RustCord {version} is ready": "RustCord {version} พร้อมแล้ว",
   "RustCord {version}'s checksum file is unreadable": "ไฟล์ checksum ของ RustCord {version} อ่านไม่ได้",

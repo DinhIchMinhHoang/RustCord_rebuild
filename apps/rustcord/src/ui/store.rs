@@ -235,7 +235,15 @@ impl RustCord {
                 } else {
                     crate::i18n::trf("Watched {watched} of {needed}  ·  Picture only, no sound yet", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
                 };
-                ui.label(RichText::new(line).size(14.0).color(if completed { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.text_muted }));
+                let color = if completed { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.text_muted };
+                // The watched time ticks; the two other lines have no digits and may wrap.
+                if line.contains(|c: char| c.is_ascii_digit()) {
+                    let line = super::Tabular::new(ui.painter(), &line, FontId::proportional(14.0), color);
+                    let (r, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    line.paint(ui.painter(), r.min, Align2::LEFT_TOP);
+                } else {
+                    ui.label(RichText::new(line).size(14.0).color(color));
+                }
             });
         });
         // Clicking off the player closes it (the progress so far is kept).

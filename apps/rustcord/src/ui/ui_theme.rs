@@ -247,7 +247,11 @@ fn card(ui: &mut Ui, t: &Theme, theme: UiTheme, selected: bool, preview: egui::V
     if !ui.is_rect_visible(rect) {
         return (resp, None);
     }
-    let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+    let hover = if super::motion::enabled() {
+        ui.ctx().animate_bool_with_time_and_easing(resp.id, resp.hovered(), 0.12, egui::emath::easing::cubic_out)
+    } else {
+        f32::from(u8::from(resp.hovered()))
+    };
     let frame = Rect::from_min_size(rect.min, preview);
     let window = frame.shrink(8.0);
     // (Its own click target, on top of the card's.)
