@@ -54,6 +54,10 @@ if not exist dist mkdir dist
 target\release\rustcord-pack.exe target\release\rustcord-setup.exe "dist\RustCordSetup-%VER%.exe" || exit /b 1
 powershell -NoProfile -Command "$h = (Get-FileHash -Algorithm SHA256 'dist\RustCordSetup-%VER%.exe').Hash.ToLower(); Set-Content -Encoding ascii 'dist\RustCordSetup-%VER%.exe.sha256' ($h + '  RustCordSetup-%VER%.exe')" || exit /b 1
 
+rem The same file without the version, uploaded with each release so that
+rem releases/latest/download/RustCordSetup.exe is always the newest installer.
+copy /y "dist\RustCordSetup-%VER%.exe" dist\RustCordSetup.exe >nul || exit /b 1
+
 rem The update key's signature, made where the key is (only the maintainer's PC).
 if exist "dist\RustCordSetup-%VER%.exe.sig" del "dist\RustCordSetup-%VER%.exe.sig"
 if not defined RUSTCORD_UPDATE_KEY set "RUSTCORD_UPDATE_KEY=D:\00_Workspace\_keys\rustcord-update-key"

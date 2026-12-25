@@ -330,6 +330,11 @@ in `target`. Later ones only rebuild what changed. The program ends up in
 .\build-installer.cmd
 ```
 
+When publishing a release, upload `RustCordSetup-<version>.exe`, its `.sha256` and `.sig`, and
+`dist\RustCordSetup.exe` (a copy without the version, so that
+<https://github.com/DinhIchMinhHoang/RustCord_rebuild/releases/latest/download/RustCordSetup.exe>
+always downloads the newest installer).
+
 <details>
 <summary><b>Building on Linux</b></summary>
 
