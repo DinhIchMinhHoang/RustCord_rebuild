@@ -105,6 +105,12 @@ fn payload_text(op: u64, d: &Value) -> String {
 /// (see the 4003 close in `session`).
 const HEALTHY_SESSION: Duration = Duration::from_secs(60);
 
+/// Total deadline for DNS through the HTTP upgrade. wreq exposes no
+/// intermediate progress here. Once upgraded, heartbeats govern liveness.
+/// A network that drops packets instead of refusing them would
+/// otherwise leave it at "Connecting…" for good.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
 /// A presence's fields in web's order (its `presenceUpdate`).
 const PRESENCE_FIELDS: &[&str] = &["status", "since", "activities", "afk"];
 
@@ -704,7 +710,12 @@ where
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
     // browser makes.
-    let client = match wreq::Client::builder().emulation(crate::fingerprint::browser_emulation()).build() {
+    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+    let builder = crate::http::system_proxy(builder);
+    // Local test gateways must never send their fake login to a configured proxy.
+    #[cfg(test)]
+    let builder = builder.no_proxy();
+    let client = match builder.build() {
         Ok(c) => c,
         Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
     };
@@ -718,12 +729,11 @@ where
         order.insert(name);
     }
     let request = request.orig_headers(order);
-    let ws = match request.send().await {
-        Ok(answer) => match answer.into_websocket().await {
-            Ok(ws) => ws,
-            Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
-        },
-        Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
+    let connect = async { request.send().await?.into_websocket().await };
+    let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
+        Ok(Ok(ws)) => ws,
+        Ok(Err(e)) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
+        Err(_) => return SessionEnd::Reconnect("couldn't connect: timed out".into()),
     };
     let (mut tx, mut rx) = ws.split();
     let mut zlib = flate2::Decompress::new(true);
@@ -1053,6 +1063,17 @@ mod tests {
             sent
         });
         (url, server)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_on_a_gateway_that_never_answers() {
+        // Connections are taken, and nothing is ever sent back.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let mut st = SessionState { token: "tok".into(), backoff: 1, ..Default::default() };
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let end = tokio::time::timeout(CONNECT_TIMEOUT * 2, session(&url, &mut st, &mut cmds, &|_| {})).await;
+        assert!(matches!(end, Ok(SessionEnd::Reconnect(ref why)) if why.contains("timed out")));
     }
 
     #[tokio::test]

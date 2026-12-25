@@ -70,6 +70,14 @@ pub struct Rejoin {
     pub why: String,
 }
 
+fn voice_session_changed(joined: &mut Option<String>, ready: Option<&str>) -> bool {
+    let Some(ready) = ready else { return false };
+    if joined.as_deref() == Some(ready) {
+        return false;
+    }
+    joined.replace(ready.to_owned()).is_some()
+}
+
 /// What a VOICE_STATE_UPDATE about yourself says to the call.
 #[derive(Debug, PartialEq)]
 enum OwnState {
@@ -168,6 +176,10 @@ pub fn ping_color(ms: Option<u32>) -> Color32 {
         Some(ms) if ms >= 150 => VOICE_YELLOW,
         _ => VOICE_GREEN,
     }
+}
+
+fn wait_for_voice_update(reason: &str) -> bool {
+    reason.ends_with("disconnected this device from the call") || reason.ends_with("(4022)")
 }
 
 /// Disconnect reasons that come back identically on every attempt, so an automatic rejoin
@@ -1437,7 +1449,7 @@ impl RustCord {
         let Some(v) = self.voice.as_mut() else { return };
         if v.attempt >= REJOIN_BACKOFF.len() {
             log::warn!("voice: giving up after {} rejoins: {why}", v.attempt);
-            self.toast(crate::i18n::trf("Couldn't reconnect to voice: {why}", &[("why", &why)]), true);
+            self.toast(crate::i18n::trf("Couldn't reconnect to voice: {why}", &[("why", &crate::i18n::tr(&why))]), true);
             self.leave_voice();
             return;
         }
@@ -1472,19 +1484,13 @@ impl RustCord {
                 log::info!("voice: this account is in voice elsewhere (channel {ch})");
             }
         }
-        let same_session = self.voice.as_ref().is_some_and(|v| v.gateway_session.is_some() && v.gateway_session == self.store.session_id);
-        if same_session {
-            // The READY of the session the join was sent on: the voice state stands.
+        let Some(v) = self.voice.as_mut() else { return };
+        if v.rejoin.is_some() || !voice_session_changed(&mut v.gateway_session, self.store.session_id.as_deref()) {
             return;
         }
-        if self.voice.as_ref().is_some_and(|v| v.rejoin.is_none()) {
-            if let Some(v) = self.voice.as_mut() {
-                // Not a failure of the call itself: don't spend the backoff on it.
-                v.attempt = v.attempt.saturating_sub(1);
-                v.gateway_session = self.store.session_id.clone();
-            }
-            self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
-        }
+        // Not a failure of the call itself: don't spend the backoff on it.
+        v.attempt = v.attempt.saturating_sub(1);
+        self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
     }
 
     /// Drives rejoins and the join timeout; cheap, runs every frame.
@@ -1613,7 +1619,7 @@ impl RustCord {
                     // Close 4014: moved or disconnected by a moderator, or the channel was
                     // deleted. Send nothing, as Discord's client: a move brings a new voice
                     // server, anything else a voice state with no channel.
-                    Some(r) if r.ends_with("disconnected this device from the call") => {
+                    Some(r) if wait_for_voice_update(&r) => {
                         v.started = false;
                         v.connected = false;
                         v.dropped = true;
@@ -2000,6 +2006,18 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_voice_join_adopts_its_first_gateway_session() {
+        let mut joined = None;
+        assert!(!voice_session_changed(&mut joined, Some("first")));
+        assert_eq!(joined.as_deref(), Some("first"));
+        assert!(!voice_session_changed(&mut joined, Some("first")));
+        assert!(!voice_session_changed(&mut joined, None));
+        assert_eq!(joined.as_deref(), Some("first"));
+        assert!(voice_session_changed(&mut joined, Some("second")));
+        assert!(!voice_session_changed(&mut joined, Some("second")));
+    }
+
+    #[test]
     fn your_own_voice_state_is_read_against_the_call() {
         let (guild, here, there) = (Some(Id(1)), Id(10), Id(11));
         let state = |g: u64, c: Option<u64>, session: &str| serde_json::json!({ "guild_id": g.to_string(), "channel_id": c.map(|c| c.to_string()), "session_id": session });
@@ -2023,6 +2041,15 @@ mod tests {
         assert_eq!(endpoint_name("wss://rotterdam1234.discord.media"), "rotterdam1234");
         assert_eq!(ping_color(Some(23)), VOICE_GREEN);
         assert_eq!(ping_color(Some(400)), VOICE_RED);
+    }
+
+    #[test]
+    fn a_voice_move_waits_for_the_gateway_instead_of_rejoining() {
+        assert!(wait_for_voice_update("Discord disconnected this device from the call"));
+        assert!(wait_for_voice_update("Discord voice call was terminated (4022)"));
+        assert!(!wait_for_voice_update("Discord voice disconnected this device: rate limited (4021)"));
+        assert!(!wait_for_voice_update("Discord voice session is no longer valid; rejoin the call (4006)"));
+        assert!(!wait_for_voice_update("Voice connection timed out"));
     }
 
     #[test]

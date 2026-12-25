@@ -49,7 +49,8 @@ impl ApiError {
 #[derive(Clone)]
 pub struct Http {
     /// Talks to discord.com with the web client's headers, over the
-    /// browser's TLS handshake and HTTP/2 settings.
+    /// browser's TLS handshake and HTTP/2 settings (HTTP/2 only on macOS;
+    /// HTTP/1.1 on Windows and Linux, see [`discord_client`]).
     client: wreq::Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: reqwest::Client,
@@ -636,7 +637,8 @@ fn discord_headers() -> reqwest::header::HeaderMap {
 }
 
 /// Log, once per run, which HTTP version Discord's API answers over (HTTP/2
-/// when the connection offered it, as a browser's does).
+/// on macOS when the connection offered it, as a browser's does; HTTP/1.1 on
+/// Windows and Linux, see [`discord_client`]).
 fn note_http_version(version: reqwest::Version) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -673,8 +675,12 @@ pub(crate) fn discord_client() -> wreq::Client {
     static CLIENT: std::sync::OnceLock<wreq::Client> = std::sync::OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            wreq::Client::builder()
-                .emulation(crate::fingerprint::browser_emulation())
+            let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
+            let builder = system_proxy(builder);
+            // Since 2026-12-23 Discord's Cloudflare answers 403 to the Chrome
+            // profile over HTTP/2 (upstream RustCord 702ca5a).
+            let builder = if cfg!(target_os = "macos") { builder } else { builder.http1_only() };
+            builder
                 .cookie_store(true)
                 // (As before: a request that is redirected isn't followed.)
                 .redirect(wreq::redirect::Policy::none())
@@ -683,6 +689,46 @@ pub(crate) fn discord_client() -> wreq::Client {
                 .expect("failed to build HTTP client")
         })
         .clone()
+}
+
+/// wreq uses Windows' per-protocol `ProxyServer` (`http=h:p;socks=h:p`) whole,
+/// as if it were one address: take its `https=` entry, or connect directly.
+/// Proxy environment variables and a plain `host:port` are left to wreq.
+pub(crate) fn system_proxy(builder: wreq::ClientBuilder) -> wreq::ClientBuilder {
+    #[cfg(windows)]
+    {
+        let env = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"];
+        if env.iter().any(|name| std::env::var_os(name).is_some()) {
+            return builder;
+        }
+        let Ok(settings) = windows_registry::CURRENT_USER.open("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") else {
+            return builder;
+        };
+        if settings.get_u32("ProxyEnable").unwrap_or(0) == 0 {
+            return builder;
+        }
+        if let Some(https) = settings.get_string("ProxyServer").ok().and_then(|server| per_protocol_proxy(&server)) {
+            return match https.and_then(|url| wreq::Proxy::all(url).ok()) {
+                Some(proxy) => builder.proxy(proxy),
+                None => builder.no_proxy(),
+            };
+        }
+    }
+    builder
+}
+
+/// `None` if `server` isn't per-protocol; else the address of its `https=` entry, if any.
+#[cfg(any(windows, test))]
+fn per_protocol_proxy(server: &str) -> Option<Option<String>> {
+    if !server.contains('=') {
+        return None;
+    }
+    let https = server
+        .split(';')
+        .filter_map(|entry| entry.split_once('='))
+        .find(|(protocol, address)| protocol.trim().eq_ignore_ascii_case("https") && !address.trim().is_empty())
+        .map(|(_, address)| address.trim());
+    Some(https.map(|a| if a.contains("://") { a.to_string() } else { format!("http://{a}") }))
 }
 
 /// A request Discord's login page makes to Discord's API (RustCord's login
@@ -1871,6 +1917,15 @@ fn describe_voice_message(attachments: &mut [Value], voice: &VoiceMessageMeta) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn per_protocol_proxy_takes_only_the_https_entry() {
+        let parse = super::per_protocol_proxy;
+        assert_eq!(parse("http=a:1;https=b:2;socks=c:3"), Some(Some("http://b:2".to_string())));
+        assert_eq!(parse("socks=127.0.0.1:1080"), Some(None));
+        assert_eq!(parse("http=h:8080"), Some(None));
+        assert_eq!(parse("127.0.0.1:8080"), None);
+    }
+
     use super::*;
 
     #[test]

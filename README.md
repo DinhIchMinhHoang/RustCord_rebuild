@@ -636,7 +636,15 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 <details>
 <summary><b>Everything RustCord connects to</b></summary>
 
-- discord.com and Discord's CDN
+- discord.com and Discord's CDN. The API, gateway and image downloads use proxy
+  environment variables and can use a manual proxy set in Windows or macOS.
+  With no proxy set they connect directly. Automatic proxy scripts and discovery
+  aren't supported by these connections. Windows bypass rules have limited
+  support (no `<local>`), and the API and gateway ignore the macOS bypass list.
+  With Windows' per-protocol proxy setting, the API and gateway use only its
+  `https=` entry, and connect directly if it has none.
+  The login browser uses its own system settings, so its route may differ.
+  Voice sockets and UDP traffic connect directly.
 - jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
   Tenor and so on), as Discord's own client does, and hCaptcha or Cloudflare Turnstile

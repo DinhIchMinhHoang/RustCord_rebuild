@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.55"
+version = "0.4.56"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1811,6 +1811,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite 0.29.0",
+ "windows-registry",
  "wreq",
  "wreq-util",
 ]
@@ -5954,7 +5955,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.55"
+version = "0.4.56"
 dependencies = [
  "chrono",
  "discord",
@@ -6138,7 +6139,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.55"
+version = "0.4.56"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6199,7 +6200,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.55"
+version = "0.4.56"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -9406,6 +9407,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "sync_wrapper",
+ "system-configuration",
  "tokio",
  "tokio-btls",
  "tokio-tungstenite 0.29.0",
@@ -9414,6 +9416,7 @@ dependencies = [
  "tower-http",
  "url",
  "webpki-root-certs",
+ "windows-registry",
  "wreq-proto",
  "wreq-rt",
 ]

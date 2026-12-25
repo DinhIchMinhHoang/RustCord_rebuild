@@ -21,10 +21,12 @@
 //! requests without it read as a script borrowing a browser's name: the
 //! client hints ([`client_hints`], which only restate the user agent's
 //! browser and version), the fetch metadata of a page calling its own API,
-//! and HTTP/2, which browsers use wherever the server offers it.
+//! and HTTP/2, which browsers use wherever the server offers it (HTTP/2 on
+//! macOS only; HTTP/1.1 on Windows and Linux, see [`discord_client`]).
 //!
 //! So is the connection itself, for Discord's API: the TLS handshake and
-//! HTTP/2 settings of the browser named ([`browser_emulation`]). Fresh logins
+//! HTTP/2 settings of the browser named ([`browser_emulation`]; HTTP/2 only on
+//! macOS, HTTP/1.1 on Windows and Linux, see [`discord_client`]). Fresh logins
 //! were ended about half a second after RustCord's first API request, even
 //! with all of the above (#153, #301), while the connection was still the
 //! system's (SChannel on Windows, OpenSSL on Linux) under a Chrome user agent:
@@ -69,8 +71,8 @@ const CHROME_MAJOR: u32 = 156;
 /// [`browser_emulation`] uses there: change both together).
 const SAFARI_VERSION: &str = "18.5";
 /// Build number of the official web client when no newer one has been
-/// looked up (the stable web client's on 2026-12-17).
-pub const CLIENT_BUILD_NUMBER: u64 = 696_846;
+/// looked up (the stable web client's on 2026-12-23).
+pub const CLIENT_BUILD_NUMBER: u64 = 700_817;
 /// What IDENTIFY says this client can read (`capabilities`), as the web
 /// client sends it (2026-11-27). What each bit asks for, and what RustCord
 /// does with it, is listed in [`crate::gateway`].
@@ -393,6 +395,9 @@ pub const WEBSOCKET_HEADER_ORDER: [&str; 11] = [
 /// names, for connections to discord.com: Chrome's on Windows and Linux,
 /// Safari's on macOS. The profile's own headers are left out: RustCord sends
 /// the web client's, with the version it names.
+///
+/// HTTP/2 is used on macOS only: on Windows and Linux [`discord_client`]
+/// forces HTTP/1.1.
 ///
 /// Chrome 149 is wreq-util's newest profile; every one of its Chrome profiles
 /// since 132 has the same handshake and settings, which is why one that is
