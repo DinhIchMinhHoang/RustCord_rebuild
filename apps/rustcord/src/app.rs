@@ -1408,6 +1408,8 @@ impl RustCord {
             crate::tray::to_tray(self.hwnd);
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // A hidden main window draws nothing, the call's window included.
+            self.golive_ui.popout = false;
         }
         self.window_hidden = true;
         log::info!("window: hidden in the notification area");
@@ -1673,6 +1675,10 @@ impl RustCord {
         self.voice_ui.hide_own_video_alert = None;
         // (The last account's messages.)
         self.golive_ui.message_previews = Default::default();
+        self.golive_ui.tile_order.clear();
+        self.golive_ui.tile_drag = None;
+        self.golive_ui.popout = false;
+        self.golive_ui.popout_owns_overlays = false;
         self.reactions_dialog = None;
         self.message_confirm = None;
         self.viewer = None;
@@ -5868,7 +5874,7 @@ impl eframe::App for RustCord {
         // (perf measurements with another window in front).
         static ALWAYS_ANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
-        crate::ui::set_animating(always || ctx.input(|i| i.focused));
+        crate::ui::set_animating(always || ctx.input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true))));
         self.rgb_tick(ctx);
         // Your place goes to disk 2 s after it last changed (and on exit).
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
@@ -5902,6 +5908,10 @@ impl eframe::App for RustCord {
         }
         self.autoscroll.before_ui(ctx);
         self.store.frame = ctx.cumulative_pass_nr() + 1;
+        // Before anything else is drawn: its pass takes the pending textures.
+        if self.screen == Screen::Main {
+            self.voice_popout_ui(ctx);
+        }
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),

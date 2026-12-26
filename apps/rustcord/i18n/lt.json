@@ -3599,7 +3599,7 @@
   "This is the beginning of your direct message history with {name}.": "Tai yra tavo asmeninės žinutės su {name} istorijos pradžia.",
   "This is the channel that we send system event messages to.": "Tai yra kanalas, į kurį siunčiame žinutes apie sistemos įvykius.",
   "This is the start of the #{name} channel.": "Tai yra kanalo # {name} pradžia.",
-  "This is what others in the call will see.": "Tai matys kiti skambutyje.",
+  "Others in the call see this unmirrored.": "Kiti skambutyje mato neatspindėtą vaizdą.",
   "This is your brand new, shiny server.": "Tai tavo visiškai naujas, blizgantis serveris.",
   "This kind of channel isn't supported in RustCord yet.": "Šio tipo kanalas RustCord dar nepalaikomas.",
   "This link is taking you to the following website": "Ši nuoroda tave nukreipia į toliau nurodytą svetainę",

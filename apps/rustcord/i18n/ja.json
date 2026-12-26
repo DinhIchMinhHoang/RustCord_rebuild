@@ -3604,7 +3604,7 @@
   "This is the beginning of your direct message history with {name}.": "ここが、あなたと{name}のDM履歴の先頭です。",
   "This is the channel that we send system event messages to.": "これはシステムイベントメッセージの送信先のチャンネルです。",
   "This is the start of the #{name} channel.": "チャンネル「#{name}」の始まりです。",
-  "This is what others in the call will see.": "通話中の他のユーザーに表示される内容です。",
+  "Others in the call see this unmirrored.": "通話中の他のユーザーには反転せずに表示されます。",
   "This is your brand new, shiny server.": "ここがあなたの真新しいサーバーです。",
   "This kind of channel isn't supported in RustCord yet.": "この種類のチャンネルは、RustCordではまだサポートされていません。",
   "This link is taking you to the following website": "このリンクをクリックすると、次のウェブサイトに移動します",

@@ -170,12 +170,29 @@ fn frame_size(kind: &IMFMediaType) -> Option<(u32, u32)> {
     (width >= 2 && height >= 2 && width <= 3840 && height <= 2160).then_some((width, height))
 }
 
-/// Open the camera for reading BGRA at the format closest to `want` (width, height):
-/// the largest one not above it, at 24 pictures a second or more where the camera has one.
+/// How good a format is for `want` (width, height); higher is better. Formats that fit
+/// rank by size, then rate (up to 60); larger ones rank below every fitting one, smallest
+/// first. A slow format loses to any normal one of its group.
+pub(super) fn format_score(width: u32, height: u32, fps: f64, want: (u32, u32)) -> i64 {
+    let pixels = (i64::from(width) * i64::from(height)) << 8;
+    let fits = width <= want.0 && height <= want.1;
+    let mut score = if fits { pixels } else { -pixels };
+    score += fps.round().clamp(0.0, 60.0) as i64;
+    if fps < 23.5 {
+        score -= 1 << 40;
+    }
+    if !fits {
+        score -= 1 << 36;
+    }
+    score
+}
+
+/// Open the camera for reading BGRA at the best format for `want` (see [`format_score`])
+/// that the camera accepts.
 ///
 /// # Safety
 /// Media Foundation must be started on this thread.
-unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static str> {
+unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32, f64), &'static str> {
     // SAFETY: Media Foundation calls on objects created here.
     unsafe {
         let (activate, _, _) = activates()?
@@ -194,32 +211,16 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
             .map_err(|_| OPEN_FAILED)?;
         let reader = MFCreateSourceReaderFromMediaSource(&source.0, &attributes)
             .map_err(|_| OPEN_FAILED)?;
-        let mut best: Option<(IMFMediaType, i64)> = None;
+        let mut formats: Vec<(IMFMediaType, (u32, u32), i64, f64)> = Vec::new();
         for index in 0..256 {
             let Ok(kind) = reader.GetNativeMediaType(STREAM, index) else { break };
             let Some((width, height)) = frame_size(&kind) else { continue };
             let rate = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
             let fps = (rate >> 32) as f64 / f64::from((rate as u32).max(1));
-            let pixels = i64::from(width) * i64::from(height);
-            let fits = width <= want.0 && height <= want.1;
-            // Formats that fit rank by size; larger ones rank below every fitting one,
-            // smallest first. A slow format loses to any normal one of its group.
-            let mut score = if fits { pixels } else { -pixels };
-            if fps < 23.5 {
-                score -= 1 << 40;
-            }
-            if !fits {
-                score -= 1 << 36;
-            }
-            if best.as_ref().is_none_or(|(_, top)| score > *top) {
-                best = Some((kind, score));
-            }
+            formats.push((kind, (width, height), format_score(width, height, fps, want), fps));
         }
-        let (native, _) = best.ok_or(OPEN_FAILED)?;
-        let size = frame_size(&native).ok_or(OPEN_FAILED)?;
-        reader
-            .SetCurrentMediaType(STREAM, None, &native)
-            .map_err(|_| OPEN_FAILED)?;
+        // (Stable: equals stay in the camera's order.)
+        formats.sort_by_key(|(_, _, score, _)| std::cmp::Reverse(*score));
         let output = MFCreateMediaType().map_err(|_| OPEN_FAILED)?;
         output
             .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
@@ -227,26 +228,29 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
         output
             .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
             .map_err(|_| OPEN_FAILED)?;
-        output
-            .SetUINT64(&MF_MT_FRAME_SIZE, u64::from(size.0) << 32 | u64::from(size.1))
-            .map_err(|_| OPEN_FAILED)?;
-        reader
-            .SetCurrentMediaType(STREAM, None, &output)
-            .map_err(|_| OPEN_FAILED)?;
+        // A format the camera lists but refuses falls back to the next best.
+        let taken = formats.iter().find(|(native, size, _, _)| {
+            reader.SetCurrentMediaType(STREAM, None, native).is_ok()
+                && output
+                    .SetUINT64(&MF_MT_FRAME_SIZE, u64::from(size.0) << 32 | u64::from(size.1))
+                    .is_ok()
+                && reader.SetCurrentMediaType(STREAM, None, &output).is_ok()
+        });
+        let Some(&(.., fps)) = taken else { return Err(OPEN_FAILED) };
         let current = reader.GetCurrentMediaType(STREAM).map_err(|_| OPEN_FAILED)?;
         let (width, height) = frame_size(&current).ok_or(OPEN_FAILED)?;
-        Ok((Reader { reader, _source: source }, width, height))
+        Ok((Reader { reader, _source: source }, width, height, fps))
     }
 }
 
-/// The size the camera will deliver when asked for `want` (blocking: opens the camera
-/// briefly).
-pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
+/// The size and pictures a second the camera will deliver when asked for `want`
+/// (blocking: opens the camera briefly).
+pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<((u32, u32), f64), &'static str> {
     on_thread("rustcord-camera-probe", move || {
         let _runtime = Runtime::open()?;
         // SAFETY: COM and Media Foundation run on this thread for the call.
         match unsafe { open(id, want) } {
-            Ok((_reader, width, height)) => Ok((width, height)),
+            Ok((_reader, width, height, fps)) => Ok(((width, height), fps)),
             // SAFETY: As above.
             Err(NOT_FOUND) => unsafe { super::camera_dshow::size(id, want) },
             Err(error) => Err(error),
@@ -346,7 +350,7 @@ impl Camera {
                 let runtime = Runtime::open();
                 // SAFETY: Media Foundation runs on this thread until the end of the closure.
                 let reader = runtime.as_ref().map_err(|e| *e).and_then(|_| unsafe { open(id, want) });
-                let (reader, width, height) = match reader {
+                let (reader, width, height, _) = match reader {
                     Ok(reader) => {
                         let _ = opened_send.send(Ok(()));
                         reader

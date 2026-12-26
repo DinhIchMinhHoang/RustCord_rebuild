@@ -63,7 +63,8 @@ impl VoiceBackground {
 /// The animation's clock in seconds, asking for the next frame while it may
 /// move. Call it only while something that uses it is on screen.
 pub fn time(ctx: &egui::Context, animate: bool, hidden: bool) -> f32 {
-    let id = egui::Id::new("call_backdrop_clock");
+    // (Per window: a minimised one stops its clock.)
+    let id = egui::Id::new(("call_backdrop_clock", ctx.viewport_id()));
     let (now, minimized) = ctx.input(|i| (i.time, i.viewport().minimized == Some(true)));
     let moving = crate::rgb::moves(animate && super::animating() && super::motion::enabled(), minimized, hidden);
     let (mut t, last) = ctx.data(|d| d.get_temp::<(f64, Option<f64>)>(id)).unwrap_or_default();

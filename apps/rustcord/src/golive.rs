@@ -163,8 +163,12 @@ const CARD_GRACE: f64 = 0.3;
 pub struct GoLiveUi {
     /// The channel list's "Streaming Now" card.
     pub card: Option<StreamCard>,
-    /// Stream preview pictures by stream key: (asked at, picture URL).
-    pub previews: HashMap<String, (Instant, Option<String>)>,
+    /// Stream preview pictures by stream key.
+    pub previews: HashMap<String, StreamThumb>,
+    /// The order you dragged each call's tiles into: channel -> (user, stream tile).
+    pub tile_order: HashMap<Id, Vec<(Id, bool)>>,
+    /// The call tile being dragged.
+    pub tile_drag: Option<crate::ui::call::TileDrag>,
     /// Watch this person once the call you're joining is up.
     pub pending_watch: Option<(Id, Id)>,
     /// The voice channel's text chat is open beside the call.
@@ -184,6 +188,38 @@ pub struct GoLiveUi {
     pub picking: Option<Picking>,
     /// The call's "Show New Message Previews".
     pub message_previews: MessagePreviews,
+    /// The voice chat is in its own window (this session only).
+    pub popout: bool,
+    /// That window was pressed last: the call's menus and dialogs show there.
+    pub popout_owns_overlays: bool,
+}
+
+/// One stream's preview thumbnail.
+#[derive(Default)]
+pub struct StreamThumb {
+    asked: Option<Instant>,
+    /// Answers or pictures that failed in a row.
+    misses: u32,
+    /// The URL as Discord last gave it.
+    raw: Option<String>,
+    /// The picture on screen, and the newer one loading behind it.
+    shown: Option<String>,
+    next: Option<String>,
+}
+
+/// How long until a preview is asked for again: a minute once one shows,
+/// else 10 s, doubling up to that minute.
+fn preview_wait(has: bool, misses: u32) -> Duration {
+    Duration::from_secs(if has { 60 } else { (10 << misses.saturating_sub(1).min(3)).min(60) })
+}
+
+/// The same URL again would draw the cached picture: make it a new one.
+fn preview_url(last: Option<&str>, url: &str, n: u128) -> String {
+    if last != Some(url) {
+        return url.to_string();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}rc_live={n}")
 }
 
 /// Go Live while the desktop's screen picker is open (Linux): Discord hears of the stream
@@ -245,7 +281,7 @@ impl MessagePreviews {
 /// What happened to one stream on the stage this frame.
 #[derive(Default)]
 struct StreamCell {
-    double_clicked: bool,
+    clicked: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
     toggle_mute: bool,
@@ -294,14 +330,25 @@ enum PickerMsg {
 /// Copy a frame into a texture (a video frame is opaque, so straight RGBA is
 /// already "premultiplied").
 pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
+    if let Some(img) = frame_image(f) {
+        set_texture(ctx, slot, name, img);
+    }
+}
+
+/// A frame's pixels as an egui picture (None for an empty or short frame).
+pub(crate) fn frame_image(f: &voice::VideoFrame) -> Option<egui::ColorImage> {
     let (w, h) = (f.width as usize, f.height as usize);
     if w == 0 || h == 0 || f.rgba.len() < w * h * 4 {
-        return;
+        return None;
     }
     // Opaque RGBA bytes are already Color32's layout: one memcpy, not a
     // per-pixel conversion (a 1440p frame is 14.7 MB, many times a second).
     let pixels: Vec<Color32> = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]).to_vec();
-    let img = egui::ColorImage { size: [w, h], pixels };
+    Some(egui::ColorImage { size: [w, h], pixels })
+}
+
+/// Put `img` in the texture slot, loading it the first time.
+pub(crate) fn set_texture(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, img: egui::ColorImage) {
     match slot {
         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
         None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
@@ -1032,7 +1079,7 @@ impl RustCord {
     }
 
     /// Your own stream onto the stage, big (clicking its tile, as in Discord),
-    /// or back off it. Double-click it there for full screen.
+    /// or back off it. Click it there to go back to the grid.
     pub fn focus_own_stream(&mut self) {
         self.golive_ui.own_stage = !self.golive_ui.own_stage && self.go_live.is_some();
         if self.golive_ui.own_stage {
@@ -1044,7 +1091,7 @@ impl RustCord {
 
     /// The stream on the stage, above a strip of the call's tiles, where the
     /// other streams you watch play in their tiles (see `call_tiles`). In the
-    /// grid view there is no stage. Double-click the stream for full screen.
+    /// grid view there is no stage. Click the stream for the grid view.
     /// Returns the rect left for the tiles.
     pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Rect {
         let ctx = ui.ctx().clone();
@@ -1057,8 +1104,8 @@ impl RustCord {
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - 12.0));
         let placed = crate::ui::call::place_tile(&ctx, focused, true, true, stage);
         let cell = self.paint_stream(ui, t, placed, focused, self.watching.len() > 1);
-        if cell.double_clicked {
-            self.toggle_watch_fullscreen(focused);
+        if cell.clicked {
+            self.focus_stream(None);
         }
         if cell.close {
             self.stop_watch(focused);
@@ -1134,8 +1181,8 @@ impl RustCord {
             out.toggle_mute = toggle;
             out.menu_at = options;
         }
-        // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
-        out.double_clicked = resp.double_clicked();
+        // Click the picture: back to the grid. Right-click: the stream's menu.
+        out.clicked = resp.clicked();
         if resp.secondary_clicked() {
             out.menu_at = Some(resp.interact_pointer_pos().unwrap_or(rect.center()));
         }
@@ -1287,23 +1334,59 @@ impl RustCord {
     }
 
     /// The picture Discord shows for a live stream (refreshed every minute while
-    /// something shows it): `GET /streams/<key>/preview` → `{ "url": … }`.
+    /// something shows it): `GET /streams/<key>/preview` → `{ "url": … }`. A
+    /// newer picture replaces the shown one only once it has loaded.
     pub fn stream_preview(&mut self, key: &str) -> Option<String> {
         let tag = format!("stream_preview:{key}");
-        if let Some(r) = self.api_take(&tag) {
-            let url = r.ok().and_then(|v| v["url"].as_str().map(String::from));
-            let at = self.golive_ui.previews.get(key).map(|(at, _)| *at).unwrap_or_else(Instant::now);
-            let keep = url.or_else(|| self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone()));
-            self.golive_ui.previews.insert(key.to_string(), (at, keep));
+        let answer = self.api_take(&tag);
+        let busy = self.api_busy(&tag);
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let thumb = self.golive_ui.previews.entry(key.to_string()).or_default();
+        // Not shown for a while: start over rather than flash an old picture.
+        if thumb.asked.is_some_and(|at| at.elapsed() > Duration::from_secs(300)) {
+            if let Some(old) = thumb.shown.take() {
+                self.ctx.forget_image(&old);
+            }
+            *thumb = StreamThumb::default();
         }
-        let stale = self.golive_ui.previews.get(key).is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60));
-        if stale && !self.api_busy(&tag) {
-            let old = self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone());
-            self.golive_ui.previews.insert(key.to_string(), (Instant::now(), old));
-            let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-            self.api(&tag, reqwest::Method::GET, format!("/streams/{key}/preview?version={version}"), None);
+        if let Some(r) = answer {
+            match r.ok().and_then(|v| v["url"].as_str().map(String::from)) {
+                Some(url) => {
+                    thumb.next = Some(preview_url(thumb.raw.as_deref(), &url, now_ms));
+                    thumb.raw = Some(url);
+                    thumb.misses = 0;
+                }
+                None => thumb.misses += 1,
+            }
         }
-        self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone())
+        if let Some(next) = &thumb.next {
+            match egui::Image::new(next.clone()).load_for_size(&self.ctx, vec2(1.0, 1.0)) {
+                Ok(egui::load::TexturePoll::Ready { .. }) => {
+                    // (Else every refresh stays cached.)
+                    if let Some(old) = std::mem::replace(&mut thumb.shown, thumb.next.take()) {
+                        self.ctx.forget_image(&old);
+                    }
+                }
+                Ok(egui::load::TexturePoll::Pending { .. }) => {}
+                Err(_) => {
+                    thumb.next = None;
+                    thumb.misses += 1;
+                }
+            }
+        }
+        let wait = preview_wait(thumb.shown.is_some(), thumb.misses);
+        let ask = !busy && thumb.asked.is_none_or(|at| at.elapsed() > wait);
+        if ask {
+            thumb.asked = Some(Instant::now());
+        }
+        let left = thumb.asked.map_or(wait, |at| wait.saturating_sub(at.elapsed()));
+        let shown = thumb.shown.clone();
+        if ask {
+            self.api(&tag, reqwest::Method::GET, format!("/streams/{key}/preview?version={now_ms}"), None);
+        }
+        // (At least a second: an answer that's late mustn't spin the UI.)
+        self.ctx.request_repaint_after(left.max(Duration::from_secs(1)));
+        shown
     }
 
     /// What `user` is doing, for stream cards and the stream header:
@@ -2167,6 +2250,15 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_retry_and_refresh() {
+        let secs = |has, misses| preview_wait(has, misses).as_secs();
+        assert_eq!((secs(false, 1), secs(false, 2), secs(false, 9), secs(true, 0)), (10, 20, 60, 60));
+        assert_eq!(preview_url(Some("a"), "b", 7), "b");
+        assert_eq!(preview_url(Some("a"), "a", 7), "a?rc_live=7");
+        assert_eq!(preview_url(Some("a?x=1"), "a?x=1", 7), "a?x=1&rc_live=7");
+    }
 
     #[test]
     fn another_stream_is_added_beside_until_the_cap() {

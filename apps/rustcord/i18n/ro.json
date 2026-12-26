@@ -3573,7 +3573,7 @@
   "This is the beginning of your direct message history with {name}.": "Acesta este începutul istoricului de mesaje directe cu {name}.",
   "This is the channel that we send system event messages to.": "Acesta este canalul în care trimitem mesajele despre evenimentele de sistem.",
   "This is the start of the #{name} channel.": "Acesta este începutul canalului #{name}.",
-  "This is what others in the call will see.": "Aceasta este ceea ce vor vedea ceilalți din apel.",
+  "Others in the call see this unmirrored.": "Ceilalți din apel văd imaginea neoglindită.",
   "This is your brand new, shiny server.": "Acesta este serverul tău nou-nouț.",
   "This kind of channel isn't supported in RustCord yet.": "Acest tip de canal nu este încă acceptat în RustCord.",
   "This link is taking you to the following website": "Acest link te duce la următorul site",

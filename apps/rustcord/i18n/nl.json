@@ -3557,7 +3557,7 @@
   "This is the beginning of your direct message history with {name}.": "Dit is het begin van je privéberichtgeschiedenis met {name}.",
   "This is the channel that we send system event messages to.": "Dit is het kanaal waar we berichten over systeemevenementen naartoe sturen.",
   "This is the start of the #{name} channel.": "Dit is het begin van het #{name}-kanaal.",
-  "This is what others in the call will see.": "Dit is wat anderen in het gesprek zien.",
+  "Others in the call see this unmirrored.": "Anderen in het gesprek zien dit niet gespiegeld.",
   "This is your brand new, shiny server.": "Dit is je gloednieuwe server.",
   "This kind of channel isn't supported in RustCord yet.": "Dit soort kanaal wordt nog niet ondersteund in RustCord.",
   "This link is taking you to the following website": "Via deze link kom je op de volgende website",

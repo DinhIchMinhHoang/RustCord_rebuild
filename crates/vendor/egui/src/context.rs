@@ -1464,8 +1464,12 @@ impl Context {
     /// The total number of completed passes (usually there is one pass per rendered frame).
     ///
     /// Starts at zero, and is incremented for each completed pass inside of [`Self::run`] (usually once).
+    ///
+    /// RustCord: the main window's passes in every viewport. Immediate viewports are
+    /// drawn inside its pass and share [`Self::data`], so pass numbers kept there (or in
+    /// the app) must come from one clock. [`Self::cumulative_pass_nr_for`] has each one's own.
     pub fn cumulative_pass_nr(&self) -> u64 {
-        self.cumulative_pass_nr_for(self.viewport_id())
+        self.cumulative_pass_nr_for(ViewportId::ROOT)
     }
 
     /// The total number of completed passes (usually there is one pass per rendered frame).

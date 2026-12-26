@@ -9,7 +9,7 @@
 
 use super::{
     RawFrame,
-    camera::{Device, NOT_FOUND, OPEN_FAILED, Outputs},
+    camera::{Device, NOT_FOUND, OPEN_FAILED, Outputs, format_score},
     camera_id,
 };
 use std::{
@@ -275,6 +275,7 @@ struct Graph {
     height: u32,
     pixel: Pixel,
     bottom_up: bool,
+    fps: f64,
     // (Released last: the filters live in it.)
     _graph: IGraphBuilder,
 }
@@ -291,9 +292,8 @@ impl Drop for Graph {
     }
 }
 
-/// Pick the camera format closest to `want` (as camera_windows.rs does for Media
-/// Foundation: the largest not above it, 24 pictures a second or more, preferring ones
-/// converted here) and set it. Returns the chosen subtype.
+/// Pick the best camera format for `want` (as camera_windows.rs does for Media
+/// Foundation, preferring ones converted here) and set it. Returns the chosen subtype.
 ///
 /// # Safety
 /// COM must be initialized on this thread.
@@ -319,15 +319,7 @@ unsafe fn choose_format(config: &IAMStreamConfig, want: (u32, u32)) -> Option<GU
             let Some(info) = describe(&*kind.0) else {
                 continue;
             };
-            let pixels = i64::from(info.width) * i64::from(info.height);
-            let fits = info.width <= want.0 && info.height <= want.1;
-            let mut score = if fits { pixels } else { -pixels };
-            if info.fps < 23.5 {
-                score -= 1 << 40;
-            }
-            if !fits {
-                score -= 1 << 36;
-            }
+            let mut score = format_score(info.width, info.height, info.fps, want);
             if Pixel::of(&(*kind.0).subtype).is_none() {
                 score -= 1 << 32;
             }
@@ -473,19 +465,20 @@ unsafe fn build(id: u64, want: (u32, u32)) -> Result<Graph, &'static str> {
             height: info.height,
             pixel,
             bottom_up: info.bottom_up,
+            fps: info.fps,
             _graph: graph,
         })
     }
 }
 
-/// The size camera `id` delivers when asked for `want` (connects it briefly).
+/// The size and pictures a second camera `id` delivers when asked for `want` (connects it briefly).
 ///
 /// # Safety
 /// COM must be initialized on this thread.
-pub(crate) unsafe fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
+pub(crate) unsafe fn size(id: u64, want: (u32, u32)) -> Result<((u32, u32), f64), &'static str> {
     // SAFETY: Forwarded.
     let graph = unsafe { build(id, want) }?;
-    Ok((graph.width, graph.height))
+    Ok(((graph.width, graph.height), graph.fps))
 }
 
 /// Where the camera's pictures go, used from DirectShow's streaming thread.
@@ -698,6 +691,15 @@ fn to_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_rank_1080p60_first_and_smooth_over_large() {
+        let score = |w, h, fps| format_score(w, h, fps, (1920, 1080));
+        assert!(score(1920, 1080, 60.0) > score(1920, 1080, 30.0));
+        assert!(score(1920, 1080, 30.0) > score(1280, 720, 60.0));
+        assert!(score(640, 480, 30.0) > score(1920, 1080, 5.0));
+        assert!(score(640, 480, 30.0) > score(3840, 2160, 60.0));
+    }
 
     #[test]
     fn a_camera_matches_across_its_interface_classes() {

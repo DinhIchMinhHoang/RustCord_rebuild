@@ -87,10 +87,11 @@ pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
         .collect())
 }
 
-/// The picture size `id` will deliver for a wanted size (see [`best_format`]).
-pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
+/// The picture size and pictures a second (0: unknown) `id` will deliver for a wanted
+/// size (see [`best_format`]).
+pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<((u32, u32), f64), &'static str> {
     let device = find(id)?;
-    Ok(best_format(&device, want).map_or(want, |(_, size)| size))
+    Ok(best_format(&device, want).map_or((want, 0.0), |(format, size)| (size, fastest(&format))))
 }
 
 fn video_devices() -> Result<Retained<NSArray<AVCaptureDevice>>, &'static str> {
@@ -155,13 +156,21 @@ fn find(id: u64) -> Result<Retained<AVCaptureDevice>, &'static str> {
 /// A device format and its picture size.
 type Format = (Retained<AVCaptureDeviceFormat>, (u32, u32));
 
+fn fastest(format: &AVCaptureDeviceFormat) -> f64 {
+    // SAFETY: Property reads.
+    unsafe { format.videoSupportedFrameRateRanges() }
+        .iter()
+        .map(|range| unsafe { range.maxFrameRate() })
+        .fold(0.0, f64::max)
+}
+
 /// The device's largest picture size that fits `want`, preferring sizes it delivers at
 /// 30 pictures a second (a USB 2 webcam lists some uncompressed sizes at 5 or 10), else
 /// its smallest: the encoder scales into the stream's size either way. Any pixel format
 /// will do, the output converts to BGRA.
 fn best_format(device: &AVCaptureDevice, (want_width, want_height): (u32, u32)) -> Option<Format> {
-    // Ranked by (reaches 30 pictures a second, area).
-    let mut fits: Option<((bool, u64), Format)> = None;
+    // Ranked by (reaches 30 pictures a second, area, reaches 60).
+    let mut fits: Option<((bool, u64, bool), Format)> = None;
     let mut smallest: Option<Format> = None;
     let area = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
     // SAFETY: A property read.
@@ -179,11 +188,8 @@ fn best_format(device: &AVCaptureDevice, (want_width, want_height): (u32, u32)) 
             continue;
         }
         let size = (width, height);
-        // SAFETY: Property reads.
-        let fast = unsafe { format.videoSupportedFrameRateRanges() }
-            .iter()
-            .any(|range| unsafe { range.maxFrameRate() } >= 29.0);
-        let rank = (fast, area(size));
+        let fastest = fastest(&format);
+        let rank = (fastest >= 29.0, area(size), fastest >= 59.0);
         if width <= want_width
             && height <= want_height
             && fits.as_ref().is_none_or(|(best, _)| rank > *best)

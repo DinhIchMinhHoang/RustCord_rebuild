@@ -78,6 +78,13 @@ pub(crate) const KEYFRAME_SECONDS: u32 = 5;
 /// The preview refreshes at most this often, and only while the application reads it.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
+/// The same for a camera: 60 a second. Below the 16.7 ms between its pictures, so one that
+/// arrives a little early is not skipped.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const CAMERA_PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(12);
+/// Widest preview of your own camera: a 1080p one is shown as captured.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+const CAMERA_PREVIEW_WIDTH: usize = 1920;
 /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
 pub(crate) const MAX_AUDIO_SAMPLES: usize = 4800 * 2;
 pub(crate) const MAX_SHARE_WIDTH: u32 = 3840;
@@ -281,7 +288,9 @@ impl Settings {
             61..=90 => base * 2,
             _ => base * 5 / 2,
         };
-        u32::try_from(scaled.min(20_000_000)).unwrap_or(20_000_000)
+        // A camera shares the voice socket: more would crowd out the audio.
+        let max = if matches!(self.source, SourceId::Camera(_)) { 6_000_000 } else { 20_000_000 };
+        u32::try_from(scaled.min(max)).unwrap_or(20_000_000)
     }
 }
 
@@ -414,7 +423,7 @@ pub(crate) struct Worker {
 impl Worker {
     /// Start capturing. A portal source captures `pick`, or asks the desktop when there is
     /// none. Previews go to `preview` (whose wake tells the application), one each time
-    /// `preview_wanted` is set, at most every 66 ms.
+    /// `preview_wanted` is set, at most every 66 ms (a camera's: 60 a second).
     pub fn start(
         settings: Settings,
         pick: Option<Pick>,
@@ -669,7 +678,9 @@ fn encode_due(
     if fresh && matches!(settings.source, SourceId::Window(_) | SourceId::Display(_)) {
         *next = now + interval;
     } else {
-        if now + Duration::from_millis(2) < *next {
+        // A 30 fps camera's pictures jitter by more than a repeat's timer does.
+        let early = if fresh { interval / 4 } else { Duration::from_millis(2) };
+        if now + early < *next {
             return false;
         }
         *next = (*next + interval).max(now + interval / 2);
@@ -684,14 +695,27 @@ fn encode_due(
 struct PreviewPacer {
     last: Option<std::time::Instant>,
     pending: bool,
+    camera: bool,
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 impl PreviewPacer {
+    fn new(source: SourceId) -> Self {
+        Self {
+            camera: matches!(source, SourceId::Camera(_)),
+            ..Self::default()
+        }
+    }
+
     fn due(&mut self, fresh: bool, now: std::time::Instant, wanted: &AtomicBool) -> bool {
         self.pending |= fresh;
+        let interval = if self.camera {
+            CAMERA_PREVIEW_INTERVAL
+        } else {
+            PREVIEW_INTERVAL
+        };
         if !self.pending
-            || self.last.is_some_and(|at| now.duration_since(at) < PREVIEW_INTERVAL)
+            || self.last.is_some_and(|at| now.duration_since(at) < interval)
             || !wanted.swap(false, Ordering::AcqRel)
         {
             return false;
@@ -728,12 +752,34 @@ fn encode_loop(
     // RTP timestamps count from the start of this share, across changes of what it shows.
     let origin = Instant::now();
     let mut capture = Capturing::start(settings, shared, audio.clone())?;
-    let mut encoding: Option<ScreenEncoder> = None;
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
-    let mut next_frame = Instant::now();
     let mut latest_frame: Option<RawFrame> = None;
     let mut publisher = Publisher::new(preview.clone());
-    let mut preview_pacer = PreviewPacer::default();
+    let mut preview_pacer = PreviewPacer::new(settings.source);
+    let new_encoding = {
+        let (send, stop, ready) = (send.clone(), stop.clone(), ready.clone());
+        let (keyframe, bitrate, preview) = (keyframe.clone(), bitrate.clone(), preview.clone());
+        move || Encoding {
+            settings,
+            origin,
+            next_frame: Instant::now(),
+            encoder: None,
+            send,
+            stop,
+            ready,
+            keyframe,
+            bitrate,
+            preview,
+        }
+    };
+    // (A camera's source never changes, so its thread and buffers last the whole share.)
+    let (mut encoding, mut camera) = if matches!(settings.source, SourceId::Camera(_)) {
+        let camera =
+            CameraEncoder::start(new_encoding, capture.recycle.clone(), preview.stats.clone())?;
+        (None, Some(camera))
+    } else {
+        (Some(new_encoding()), None)
+    };
 
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
         if let Ok((next, _, reply)) = changes.try_recv() {
@@ -756,12 +802,15 @@ fn encode_loop(
             preview
                 .stats
                 .set_size(settings.width as usize, settings.height as usize);
-            encoding = None;
+            if let Some(encoding) = &mut encoding {
+                encoding.settings = settings;
+                encoding.encoder = None;
+                encoding.next_frame = Instant::now();
+            }
             keyframe.store(true, Ordering::Release);
             latest_frame = None;
-            preview_pacer = PreviewPacer::default();
+            preview_pacer = PreviewPacer::new(settings.source);
             first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
-            next_frame = Instant::now();
         }
         if capture.stopped.load(Ordering::Acquire) {
             return Err(if matches!(settings.source, SourceId::Camera(_)) {
@@ -808,73 +857,197 @@ fn encode_loop(
             keyframe.load(Ordering::Acquire),
             &capture.recycle,
         )?;
-        if preview_pacer.due(fresh, now, preview_wanted) {
+        // (A camera's picture leaves for its encoder below: none is held between pictures.)
+        if latest_frame.is_some() && preview_pacer.due(fresh, now, preview_wanted) {
             let frame = latest_frame.as_ref().expect("pending preview frame");
+            let max_width = if matches!(settings.source, SourceId::Camera(_)) {
+                CAMERA_PREVIEW_WIDTH
+            } else {
+                PREVIEW_WIDTH
+            };
             let (width, height) =
-                preview_size(frame.width as usize, frame.height as usize, PREVIEW_WIDTH);
+                preview_size(frame.width as usize, frame.height as usize, max_width);
             let mut result = Ok(());
             publisher.publish(width, height, |out| {
                 result = downscale_bgra(frame, width, height, out);
             })?;
             result?;
         }
-        // Local capture remains available while alone; only secure media is encoded or queued.
-        if !ready.load(Ordering::Acquire) {
-            encoding = None;
-            keyframe.store(true, Ordering::Release);
-            continue;
-        }
-        if !encode {
-            continue;
-        }
-        if !encode_due(settings, fresh, now, &mut next_frame) {
-            continue;
-        }
-        // Drop before encoding while the transport is behind, so the encoder never references
-        // a picture the receiver did not get.
-        if send.capacity() == 0 {
-            preview.stats.dropped(1);
-            continue;
-        }
-        let target = bitrate
-            .load(Ordering::Acquire)
-            .clamp(250_000, settings.bit_rate());
-        if encoding.is_none() {
-            encoding = Some(ScreenEncoder::new(settings, target)?);
-        }
-        let encoder = encoding.as_mut().expect("secure screen encoder");
-        if encoder.set_bitrate(target)? {
-            keyframe.store(true, Ordering::Release);
-        }
-        // Retain one current source snapshot, never encoded media, for a viewer's keyframe
-        // request on an unchanged desktop.
-        let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
-        let (data, is_keyframe) = encoder.encode(
-            latest_frame.as_ref().expect("latest screen frame"),
-            force_keyframe,
-        )?;
-        preview.stats.set_engine(encoder.engine());
-        if force_keyframe && (data.is_empty() || !is_keyframe) {
-            keyframe.store(true, Ordering::Release);
-        }
-        if data.is_empty() {
-            preview.stats.dropped(1);
-            continue;
-        }
-        if !ready.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
-            continue;
-        }
-        let frame = EncodedFrame {
-            data,
-            timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
-            keyframe: is_keyframe,
-        };
-        if send.try_send(frame).is_err() {
-            preview.stats.dropped(1);
-            keyframe.store(true, Ordering::Release);
+        match &mut camera {
+            // A camera encodes on its own thread: a slow encode drops pictures from
+            // what is sent, never from the preview.
+            Some(camera) => {
+                if let Some(frame) = latest_frame.take() {
+                    camera.put(frame, &capture.recycle)?;
+                }
+            }
+            None => {
+                if let Some(encoding) = &mut encoding {
+                    encoding.step(latest_frame.as_ref().filter(|_| encode), fresh, now)?;
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// The encoding half of a share: encodes a captured picture and queues it for sending.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct Encoding {
+    settings: Settings,
+    /// RTP timestamps count from here.
+    origin: std::time::Instant,
+    next_frame: std::time::Instant,
+    encoder: Option<ScreenEncoder>,
+    send: tokio::sync::mpsc::Sender<EncodedFrame>,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    keyframe: Arc<AtomicBool>,
+    bitrate: Arc<AtomicU32>,
+    preview: VideoSink,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Encoding {
+    /// `picture` is the one to encode now, if any.
+    fn step(
+        &mut self,
+        picture: Option<&RawFrame>,
+        fresh: bool,
+        now: std::time::Instant,
+    ) -> Result<(), &'static str> {
+        // Local capture remains available while alone; only secure media is encoded or queued.
+        if !self.ready.load(Ordering::Acquire) {
+            self.encoder = None;
+            self.keyframe.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let Some(picture) = picture else {
+            return Ok(());
+        };
+        if !encode_due(self.settings, fresh, now, &mut self.next_frame) {
+            return Ok(());
+        }
+        // Drop before encoding while the transport is behind, so the encoder never references
+        // a picture the receiver did not get.
+        if self.send.capacity() == 0 {
+            self.preview.stats.dropped(1);
+            return Ok(());
+        }
+        let target = self
+            .bitrate
+            .load(Ordering::Acquire)
+            .clamp(250_000, self.settings.bit_rate());
+        if self.encoder.is_none() {
+            self.encoder = Some(ScreenEncoder::new(self.settings, target)?);
+        }
+        let encoder = self.encoder.as_mut().expect("secure screen encoder");
+        if encoder.set_bitrate(target)? {
+            self.keyframe.store(true, Ordering::Release);
+        }
+        // Retain one current source snapshot, never encoded media, for a viewer's keyframe
+        // request on an unchanged desktop.
+        let force_keyframe = self.keyframe.swap(false, Ordering::AcqRel);
+        let (data, is_keyframe) = encoder.encode(picture, force_keyframe)?;
+        self.preview.stats.set_engine(encoder.engine());
+        if force_keyframe && (data.is_empty() || !is_keyframe) {
+            self.keyframe.store(true, Ordering::Release);
+        }
+        if data.is_empty() {
+            self.preview.stats.dropped(1);
+            return Ok(());
+        }
+        if !self.ready.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let frame = EncodedFrame {
+            data,
+            timestamp: (self.origin.elapsed().as_micros() * 90 / 1000) as u32,
+            keyframe: is_keyframe,
+        };
+        if self.send.try_send(frame).is_err() {
+            self.preview.stats.dropped(1);
+            self.keyframe.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+/// Make `frame` the one waiting to be encoded; returns the one it pushed out, unencoded.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn replace_latest(slot: &std::sync::Mutex<Option<RawFrame>>, frame: RawFrame) -> Option<RawFrame> {
+    slot.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .replace(frame)
+}
+
+/// A camera's encoding thread, fed the newest picture only. Dropping it ends the thread.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct CameraEncoder {
+    latest: Arc<std::sync::Mutex<Option<RawFrame>>>,
+    wake: std::sync::mpsc::SyncSender<()>,
+    thread: Option<std::thread::JoinHandle<Result<(), &'static str>>>,
+    stats: Arc<Counters>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl CameraEncoder {
+    /// `encoding` is built on the thread itself: an encoder stays on the thread that made it.
+    fn start(
+        encoding: impl FnOnce() -> Encoding + Send + 'static,
+        recycle: std::sync::mpsc::SyncSender<Vec<u8>>,
+        stats: Arc<Counters>,
+    ) -> Result<Self, &'static str> {
+        let latest = Arc::new(std::sync::Mutex::new(None::<RawFrame>));
+        let (wake, woken) = std::sync::mpsc::sync_channel(1);
+        let slot = latest.clone();
+        let thread = std::thread::Builder::new()
+            .name("rustcord-camera-encode".into())
+            .spawn(move || {
+                let _resolution = crate::timer::Resolution::acquire();
+                let _priority = crate::timer::Realtime::capture("camera encoding");
+                let mut encoding = encoding();
+                while woken.recv().is_ok() {
+                    let taken = slot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    let Some(frame) = taken else { continue };
+                    encoding.step(Some(&frame), true, std::time::Instant::now())?;
+                    let _ = recycle.try_send(frame.data);
+                }
+                Ok(())
+            })
+            .map_err(|_| "Could not start screen capture worker")?;
+        Ok(Self {
+            latest,
+            wake,
+            thread: Some(thread),
+            stats,
+        })
+    }
+
+    /// Never waits for the encoder. Fails with what ended the thread.
+    fn put(
+        &mut self,
+        frame: RawFrame,
+        recycle: &std::sync::mpsc::SyncSender<Vec<u8>>,
+    ) -> Result<(), &'static str> {
+        if self.thread.as_ref().is_none_or(|thread| thread.is_finished()) {
+            return Err(self
+                .thread
+                .take()
+                .and_then(|thread| thread.join().ok())
+                .and_then(Result::err)
+                .unwrap_or("Screen video encoding failed"));
+        }
+        if let Some(skipped) = replace_latest(&self.latest, frame) {
+            self.stats.dropped(1);
+            let _ = recycle.try_send(skipped.data);
+        }
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
 }
 
 /// Keep the newest captured picture (returning the replaced buffer to capture) and decide
@@ -1300,6 +1473,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn a_newer_camera_picture_replaces_one_the_encoder_has_not_taken() {
+        let slot = std::sync::Mutex::new(None);
+        let frame = |shade| RawFrame {
+            width: 2,
+            height: 2,
+            stride: 8,
+            data: vec![shade; 16],
+        };
+        assert!(replace_latest(&slot, frame(1)).is_none());
+        assert_eq!(replace_latest(&slot, frame(2)).unwrap().data[0], 1);
+        assert_eq!(slot.lock().unwrap().take().unwrap().data[0], 2);
+    }
+
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn a_jittery_60_fps_camera_previews_every_picture() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let wanted = AtomicBool::new(false);
+        let mut preview = PreviewPacer::new(SourceId::Camera(1));
+        for ms in [0, 14, 34, 49, 67, 81] {
+            wanted.store(true, Ordering::Release);
+            assert!(preview.due(true, start + Duration::from_millis(ms), &wanted));
+        }
+    }
+
+    #[test]
     fn jitter_after_capture_does_not_drop_paced_screen_frames() {
         use std::time::{Duration, Instant};
         let start = Instant::now();
@@ -1317,6 +1518,20 @@ mod tests {
         let mut next = start;
         assert!(encode_due(camera, true, start, &mut next));
         assert!(!encode_due(camera, true, start + Duration::from_millis(10), &mut next));
+    }
+
+    #[test]
+    fn a_jittery_30_fps_camera_encodes_every_picture_at_a_capped_bitrate() {
+        use std::time::{Duration, Instant};
+        let camera = |height, fps| Settings::new(SourceId::Camera(1), (1920, 1080), quality(height, fps), false).unwrap();
+        assert_eq!(camera(1080, 60).bit_rate(), 6_000_000);
+        assert_eq!(camera(1080, 30).bit_rate(), 6_000_000);
+        assert_eq!(camera(720, 30).bit_rate(), 4_000_000);
+        let start = Instant::now();
+        let mut next = start;
+        for ms in [0, 28, 67, 94, 134] {
+            assert!(encode_due(camera(1080, 30), true, start + Duration::from_millis(ms), &mut next), "{ms} ms");
+        }
     }
 
     #[test]

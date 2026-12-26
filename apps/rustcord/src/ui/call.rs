@@ -71,6 +71,102 @@ struct Tile {
     stream_muted: Option<bool>,
 }
 
+/// A call tile being dragged to a new place.
+pub struct TileDrag {
+    channel: Id,
+    key: (Id, bool),
+    /// From the tile's top-left to where it was taken hold of.
+    grab: Vec2,
+    /// The order when the drag began (Esc puts it back).
+    before: Vec<(Id, bool)>,
+}
+
+/// Tiles in the order you dragged them into; newcomers go at the end.
+fn arrange(order: &mut Vec<(Id, bool)>, tiles: &mut [Tile]) {
+    for t in tiles.iter() {
+        if !order.contains(&(t.id, t.screen)) {
+            order.push((t.id, t.screen));
+        }
+    }
+    tiles.sort_by_key(|t| order.iter().position(|k| *k == (t.id, t.screen)));
+}
+
+/// `dragged` takes `onto`'s place; the ones between shift over.
+fn move_to(order: &mut Vec<(Id, bool)>, dragged: (Id, bool), onto: (Id, bool)) {
+    let at = |key| order.iter().position(|k| *k == key);
+    let (Some(i), Some(j)) = (at(dragged), at(onto)) else { return };
+    let key = order.remove(i);
+    order.insert(j, key);
+}
+
+/// What happened to the grid's tiles this frame.
+#[derive(Default)]
+struct Hits {
+    clicked: Option<(usize, egui::Pos2)>,
+    menu: Option<(Id, egui::Pos2)>,
+    act: Option<(Id, TileAct)>,
+    /// A drag began: on which tile, and where it was taken hold of.
+    started: Option<(usize, Vec2)>,
+    /// The slot the dragged tile is over.
+    over: Option<usize>,
+}
+
+/// The tiles in their `slots`, the dragged one last, following the pointer.
+/// `list_origin`: they scroll, and ease within the list.
+#[allow(clippy::too_many_arguments)]
+fn draw_tiles(ui: &mut Ui, t: &Theme, tiles: &[Tile], slots: &[Rect], list_origin: Option<egui::Pos2>, watched: &[(Id, Option<egui::TextureHandle>)], drag: Option<&TileDrag>, names: bool) -> Hits {
+    let mut hits = Hits::default();
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let held = drag.and_then(|d| tiles.iter().position(|t| (t.id, t.screen) == d.key));
+    for i in (0..tiles.len()).filter(|i| Some(*i) != held).chain(held) {
+        let (tile, slot) = (&tiles[i], slots[i]);
+        let is_held = Some(i) == held;
+        let off = list_origin.map_or(Vec2::ZERO, |o| o.to_vec2());
+        // (Eased within the list, so scrolling stays put.)
+        let key = match list_origin {
+            Some(_) => egui::Id::new(("tile_listed", tile.id.0, tile.screen)),
+            None => tile_key(tile.id, tile.screen, false),
+        };
+        let rect = match (drag, pointer) {
+            (Some(d), Some(p)) if is_held => {
+                let g = Rect::from_min_size(p - d.grab, slot.size());
+                let g = Rect::from_center_size(g.center(), g.size() * 1.04).translate(-off);
+                super::motion::moved(ui.ctx(), key, g, Some(g)).translate(off)
+            }
+            _ if list_origin.is_some() => super::motion::moved(ui.ctx(), key, slot.translate(-off), None).translate(off),
+            _ => place_tile(ui.ctx(), tile.id, tile.screen, false, slot),
+        };
+        // The lifted tile isn't clipped to the grid.
+        let mut lifted = is_held.then(|| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            child.set_clip_rect(child.ctx().screen_rect());
+            child.painter().add(super::popups::popup_shadow().as_shape(rect, TILE_RADIUS));
+            child
+        });
+        let face: &mut Ui = lifted.as_mut().unwrap_or(&mut *ui);
+        let watching = tile.screen && watched.iter().any(|(s, _)| *s == tile.id);
+        let resp = paint_tile(face, t, rect, tile, watching, false, names);
+        if drag.is_none() {
+            if let Some(act) = tile_buttons(face, rect, tile, watching, names) {
+                hits.act = Some((tile.id, act));
+            }
+        }
+        if resp.clicked() {
+            hits.clicked = Some((i, resp.interact_pointer_pos().unwrap_or(rect.min)));
+        }
+        if resp.secondary_clicked() {
+            hits.menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(rect.min)));
+        }
+        if drag.is_none() && resp.dragged_by(egui::PointerButton::Primary) && super::sidebar::drag_began(ui, &resp) {
+            hits.started = ui.input(|i| i.pointer.press_origin()).map(|at| (i, at - rect.min));
+        }
+        if drag.is_some() && !is_held && pointer.is_some_and(|p| slot.contains(p) && ui.clip_rect().contains(p)) {
+            hits.over = Some(i);
+        }
+    }
+    hits
+}
+
 /// What a tile's own buttons asked for.
 enum TileAct {
     Beside,
@@ -113,12 +209,12 @@ enum TileClick {
     Profile,
 }
 
-fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick {
+fn tile_click(screen: bool, watched: bool, me: bool, stageable: bool) -> TileClick {
     match screen {
         true if watched => TileClick::Stage,
         true if !me => TileClick::Watch,
         true => TileClick::OwnStream,
-        false if picture => TileClick::Camera,
+        false if stageable => TileClick::Camera,
         false => TileClick::Profile,
     }
 }
@@ -224,19 +320,197 @@ impl RustCord {
         self.current_guild.is_some() && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| discord::model::channel_kind::is_voice(c.kind))
     }
 
-    /// The main area for a voice channel (see the module docs).
-    pub fn call_view_ui(&mut self, ui: &mut Ui) {
+    /// Move the voice chat into its own window, or back.
+    pub fn toggle_voice_popout(&mut self, ctx: &egui::Context) {
+        self.golive_ui.popout = !self.golive_ui.popout;
+        self.golive_ui.popout_owns_overlays = false;
+        // Full screen belongs to the window it was entered in.
+        let fullscreen = self.call_fullscreen();
+        self.camera.fullscreen = false;
+        for w in self.watching.iter_mut() {
+            w.fullscreen = false;
+        }
+        if fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.close_call_popups();
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    fn call_fullscreen(&self) -> bool {
+        self.camera.fullscreen || self.watching.iter().any(|w| w.fullscreen)
+    }
+
+    fn close_call_popups(&mut self) {
+        self.voice_ui.menu = None;
+        self.context_menu = None;
+        self.soundboard.open = None;
+        self.profile = None;
+    }
+
+    /// Which window the call's menus and dialogs show in.
+    fn set_overlay_owner(&mut self, popout: bool) {
+        if self.golive_ui.popout_owns_overlays != popout {
+            self.golive_ui.popout_owns_overlays = popout;
+            self.close_call_popups();
+        }
+    }
+
+    /// The popped-out voice chat: its own window, following the call you're in.
+    /// Run before anything else is drawn (its pass takes the pending textures).
+    pub fn voice_popout_ui(&mut self, ctx: &egui::Context) {
+        if !self.golive_ui.popout {
+            return;
+        }
+        let Some(channel) = self.voice.as_ref().map(|v| v.channel) else {
+            self.golive_ui.popout = false;
+            return;
+        };
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.set_overlay_owner(false);
+        }
+        let name = self.store.channels.get(&channel).map(|c| self.store.label(c)).unwrap_or_default();
+        let builder = egui::ViewportBuilder::default().with_title(format!("RustCord - {name}")).with_inner_size([960.0, 600.0]).with_min_inner_size([240.0, 180.0]);
+        // As the main window: its own title bar, but for macOS and Windows' own.
+        let native = cfg!(target_os = "macos") || self.native_frame;
+        let builder = builder.with_decorations(native);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("voice_popout"), builder, |ctx, _| {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                self.toggle_voice_popout(ctx);
+                return;
+            }
+            if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                // Nothing is drawn here: the main window takes the dialogs back.
+                self.set_overlay_owner(false);
+                return;
+            }
+            if ctx.input(|i| i.pointer.any_pressed()) {
+                self.set_overlay_owner(true);
+            }
+            // A stream that ended leaves full screen in the main window only.
+            if ctx.input(|i| i.viewport().fullscreen == Some(true)) && !self.call_fullscreen() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            let own_frame = !native && ctx.input(|i| i.viewport().fullscreen != Some(true));
+            if own_frame && self.popout_title_bar(ctx, &name) {
+                return;
+            }
+            egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| self.call_view_ui(ui, channel, true));
+            self.watching_fullscreen_ui(ctx);
+            self.camera_fullscreen_ui(ctx);
+            if self.golive_ui.popout_owns_overlays {
+                self.call_overlays_ui(ctx);
+            }
+            // Last, so its resize cursor wins.
+            if own_frame {
+                self.resize_edges(ctx);
+            }
+            super::press::end_frame(ctx);
+            super::motion::end_frame(ctx);
+        });
+    }
+
+    /// The pop-out's slim title bar: the channel, then minimise, maximise and
+    /// close; drag to move, double-click to maximise. True once closed.
+    fn popout_title_bar(&mut self, ctx: &egui::Context, name: &str) -> bool {
         let t = self.theme.clone();
-        let Some(channel) = self.current_channel else { return };
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let mut closed = false;
+        egui::TopBottomPanel::top("popout_title_bar").exact_height(24.0).show_separator_line(false).frame(egui::Frame::none().fill(t.page(t.bg_tertiary))).show(ctx, |ui| {
+            let bar = ui.max_rect();
+            let mut x = bar.right();
+            for (tip, cmd) in [("Close", 0), (if maximized { "Restore" } else { "Maximize" }, 1), ("Minimize", 2)] {
+                let r = Rect::from_min_max(pos2(x - 34.0, bar.top()), pos2(x, bar.bottom()));
+                x -= 34.0;
+                let tip = crate::i18n::tr(tip);
+                let b = ui.interact(r, egui::Id::new(("popout_window_btn", cmd)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                super::a11y(&b, egui::WidgetType::Button, tip);
+                if b.hovered() {
+                    ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
+                }
+                let c = if b.hovered() && cmd == 0 { Color32::WHITE } else { t.interactive_normal };
+                super::paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c);
+                if b.on_hover_text(tip).clicked() {
+                    match cmd {
+                        0 => closed = true,
+                        1 => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                        _ => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    }
+                }
+            }
+            let drag = Rect::from_min_max(bar.min, pos2(x, bar.bottom()));
+            let d = ui.interact(drag, egui::Id::new("popout_title_drag"), Sense::click_and_drag());
+            if d.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if d.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+            let clip = ui.painter_at(drag.shrink2(vec2(8.0, 0.0)));
+            paint_text_emoji(ui, &clip, pos2(bar.left() + 8.0, bar.center().y), name, crate::style::medium(12.0), t.text_normal);
+        });
+        if closed {
+            self.toggle_voice_popout(ctx);
+        }
+        closed
+    }
+
+    /// Where the call was, while it's in its own window.
+    pub(crate) fn popout_placeholder(&mut self, ui: &mut Ui, area: Rect) {
+        ui.painter().rect_filled(area, 0.0, Color32::BLACK);
+        let c = area.center();
+        ui.painter().text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("This call is open in its own window."), bold_font(16.0), Color32::WHITE);
+        let label = ui.painter().layout_no_wrap(crate::i18n::tr("Return to Main Window").to_string(), bold_font(14.0), Color32::WHITE);
+        let b = Rect::from_center_size(c + vec2(0.0, 20.0), vec2(label.size().x + 32.0, 36.0));
+        let r = ui.interact(b, egui::Id::new("call_popout_return"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(b, 8.0, if r.hovered() { overlay(0.24) } else { overlay(0.16) });
+        ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
+        if r.clicked() {
+            self.toggle_voice_popout(ui.ctx());
+        }
+    }
+
+    /// A server voice channel while its call is in its own window: the way
+    /// back in a slim bar, and the channel's text chat filling the rest.
+    /// (Only for the call you're in, so you may always open that chat.)
+    pub(crate) fn popout_chat_ui(&mut self, ui: &mut Ui, channel: Id) {
+        let t = self.theme.clone();
+        let area = ui.max_rect();
+        let bar = area.with_max_y(area.top() + 44.0);
+        ui.painter().rect_filled(bar, 0.0, t.page(t.bg_tertiary));
+        let label = ui.painter().layout_no_wrap(crate::i18n::tr("Return to Main Window").to_string(), bold_font(14.0), Color32::WHITE);
+        let b = Rect::from_min_size(pos2(bar.right() - label.size().x - 40.0, bar.center().y - 16.0), vec2(label.size().x + 32.0, 32.0));
+        let clip = ui.painter_at(bar.with_max_x(b.left() - 8.0));
+        clip.text(pos2(bar.left() + 14.0, bar.center().y), Align2::LEFT_CENTER, crate::i18n::tr("This call is open in its own window."), bold_font(14.0), t.header_primary);
+        let r = ui.interact(b, egui::Id::new("call_popout_return"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr("Return to Main Window"));
+        ui.painter().rect_filled(b, 8.0, if r.hovered() { t.accent_hover() } else { t.accent });
+        ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
+        // (A child: the panel paints its whole `max_rect`, which must end under the bar.)
+        let below = area.with_min_y(bar.bottom());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(below).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(below.intersect(ui.clip_rect()));
+        // shortcut: the panel's × does nothing here (there is nothing to close
+        // to); hide it if `voice_chat_panel` ever takes a "closable" flag.
+        self.voice_chat_panel(&mut child, channel);
+        if r.clicked() {
+            self.toggle_voice_popout(ui.ctx());
+        }
+    }
+
+    /// The main area for a voice channel (see the module docs), or the whole
+    /// popped-out window (`popped`: no text chat or anything that opens one).
+    pub fn call_view_ui(&mut self, ui: &mut Ui, channel: Id, popped: bool) {
+        let t = self.theme.clone();
         let full = ui.max_rect();
         let backdrop = self.prefs.voice_background.style();
         let colors = self.prefs.voice_background.colors_of(backdrop);
-        let time = super::call_backdrop::time(ui.ctx(), self.prefs.voice_background.animates(), self.window_hidden);
+        let time = super::call_backdrop::time(ui.ctx(), self.prefs.voice_background.animates(), self.window_hidden && !popped);
         super::call_backdrop::paint(ui.painter(), full, backdrop, colors, time);
         let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
-        let name = self.store.channels.get(&channel).and_then(|c| c.name.clone()).unwrap_or_default();
+        let name = self.store.channels.get(&channel).map(|c| self.store.label(c)).unwrap_or_default();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
-        let can_invite = gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
+        let can_invite = !popped && gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
         let stage = self.is_stage(channel);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut invite = false;
@@ -246,17 +520,18 @@ impl RustCord {
         let bar_h: f32 = if in_call { 82.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
         // (`chat_open` carries across channels: not into one you can't read.)
-        let may_chat = in_call || self.store.channels.get(&channel).is_some_and(|c| self.store.can_open_voice_chat(c));
+        let may_chat = !popped && (in_call || self.store.channels.get(&channel).is_some_and(|c| self.store.can_open_voice_chat(c)));
         let chat_on = may_chat && self.golive_ui.chat_open;
-        let chat_open = super::motion::eased(ui.ctx(), egui::Id::new("call_chat_open"), f32::from(u8::from(chat_on)), 0.2, super::motion::STANDARD);
+        let chat_open = super::motion::eased(ui.ctx(), egui::Id::new(("call_chat_open", popped)), f32::from(u8::from(chat_on)), 0.2, super::motion::STANDARD);
         let chat_w = if may_chat && chat_open > 0.0 { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
         let main_right = full.right() - chat_w * chat_open;
         let bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom()));
         let shown = if in_call { self.call_controls_shown(ui, full.with_max_x(main_right), header, bar) } else { 1.0 };
         // In the call the tiles keep clear of the header and the bar (Discord's
-        // 64 px above and below them).
+        // 64 px above and below them; less in a small popped-out window).
+        let margin = ((full.height() - 100.0) / 4.0).clamp(8.0, 64.0);
         let body = if in_call {
-            Rect::from_min_max(pos2(full.left() + 8.0, full.top() + 64.0), pos2(main_right - 8.0, full.bottom() - 64.0))
+            Rect::from_min_max(pos2(full.left() + 8.0, full.top() + margin), pos2(main_right - 8.0, full.bottom() - margin))
         } else {
             Rect::from_min_max(pos2(full.left() + 16.0, header.bottom() + 16.0), pos2(main_right - 16.0, full.bottom() - 16.0))
         };
@@ -264,7 +539,8 @@ impl RustCord {
             self.stage_waiting(ui, &t, body, channel);
         } else if in_call {
             // A Stage: the audience along the bottom, the speakers' tiles above.
-            let body = if stage {
+            // (No room for the audience in a small window.)
+            let body = if stage && body.height() >= 250.0 {
                 let used = self.stage_audience(ui, &t, body, channel);
                 body.with_max_y(body.bottom() - if used > 0.0 { used + 12.0 } else { 0.0 })
             } else {
@@ -276,7 +552,7 @@ impl RustCord {
                 tiles_area = self.camera_stage(ui, body);
             }
             invite |= self.call_tiles(ui, &t, tiles_area, channel, gid, can_invite && watching.is_none(), shown > 0.5);
-            if chat_w == 0.0 {
+            if chat_w == 0.0 && !popped {
                 let area = Rect::from_min_max(pos2(full.left() + 16.0, body.top()), pos2(main_right - 16.0, bar.top() - 8.0));
                 if self.message_previews_ui(ui, area, channel) {
                     self.golive_ui.chat_open = true;
@@ -322,14 +598,14 @@ impl RustCord {
         if can_invite && !in_call {
             invite |= header_button(ui, "call_header_invite", ADD_PERSON, false, "Invite to Voice");
         }
-        if header_button(ui, "call_header_background", BACKGROUND, false, "Voice Background") {
+        if !popped && header_button(ui, "call_header_background", BACKGROUND, false, "Voice Background") {
             self.settings_tab = crate::app::SettingsTab::Appearance;
             self.settings_open = true;
             super::settings::jump_to_voice_background(&self.ctx);
         }
-        if let Some((streamer, viewers)) = &watching {
+        if let Some((streamer, viewers)) = watching.as_ref().filter(|_| right - title.right() >= 330.0) {
             self.paint_watching_header(ui, &p, &t, channel, gid, *streamer, viewers, title.right(), right, cy, true);
-        } else if in_call {
+        } else if in_call && right - title.right() >= 90.0 {
             let (text, color) = match self.voice.as_ref().and_then(|v| v.connected_at) {
                 Some(at) => (elapsed(at.elapsed()), VOICE_GREEN),
                 None => (
@@ -351,7 +627,8 @@ impl RustCord {
         }
         if in_call {
             self.call_controls(ui, &t, bar, can_invite);
-            if stage {
+            // (The popped-out window drops it before it meets the buttons.)
+            if stage && (!popped || bar.width() >= 800.0) {
                 self.stage_tray(ui, &t, bar, channel);
             }
         }
@@ -556,7 +833,16 @@ impl RustCord {
     /// mute marks.
     #[allow(clippy::too_many_arguments)]
     fn call_tiles(&mut self, ui: &mut Ui, t: &Theme, area: Rect, channel: Id, gid: Option<Id>, can_invite: bool, names: bool) -> bool {
+        // The popped-out window too short for a strip under the stage.
+        if self.golive_ui.popout && area.height() < 60.0 {
+            return false;
+        }
         let mut tiles = self.call_tile_data(channel, gid);
+        // Channels never dragged in keep the call's own order.
+        if let Some(order) = self.golive_ui.tile_order.get_mut(&channel) {
+            arrange(order, &mut tiles);
+        }
+        let all_keys: Vec<(Id, bool)> = tiles.iter().map(|t| (t.id, t.screen)).collect();
         let ctx = ui.ctx().clone();
         let own_stream = self.own_stream_texture(&ctx);
         // The streams you watch play in their tiles, but for the one on the stage.
@@ -571,15 +857,21 @@ impl RustCord {
                 }
             } else if tile.me {
                 tile.preview = own_stream.clone();
-            } else if let Some((_, frame)) = watched.iter().find(|(s, _)| *s == tile.id) {
-                if Some(tile.id) != on_stage {
-                    tile.preview = frame.clone();
-                    tile.stream_muted = frame.is_some().then(|| self.watch_muted(tile.id));
-                }
             } else {
                 let key = crate::golive::stream_key(gid, channel, tile.id);
-                tile.stream_preview = self.stream_preview(&key);
-                tile.beside = !watched.is_empty();
+                match watched.iter().find(|(s, _)| *s == tile.id) {
+                    Some((_, frame)) => {
+                        tile.preview = frame.clone();
+                        if on_stage != Some(tile.id) {
+                            tile.stream_muted = frame.is_some().then(|| self.watch_muted(tile.id));
+                        }
+                    }
+                    None => tile.beside = !watched.is_empty(),
+                }
+                // No live picture: the stream's thumbnail, never their avatar.
+                if tile.preview.is_none() {
+                    tile.stream_preview = self.stream_preview(&key);
+                }
             }
         }
         // "Show Non-Video Participants" off: only people sharing video.
@@ -611,63 +903,70 @@ impl RustCord {
         let grid = area.with_max_y(area.bottom() - below);
         let n = tiles.len().max(1);
         let (cols, size) = tile_grid(n, grid.size(), TILE_GAP);
-        let mut clicked: Option<(usize, egui::Pos2)> = None;
-        let mut menu: Option<(Id, egui::Pos2)> = None;
-        let mut tile_act: Option<(Id, TileAct)> = None;
+        let mut drag = self.golive_ui.tile_drag.take().filter(|d| d.channel == channel && all_keys.contains(&d.key) && ui.input(|i| i.pointer.primary_down()));
+        if drag.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if let Some(d) = drag.take() {
+                self.golive_ui.tile_order.insert(channel, d.before);
+                ui.ctx().stop_dragging();
+                ui.ctx().request_repaint();
+            }
+        }
+        let hits;
         let mut grid_bottom = area.bottom() - below;
         if size.x >= MIN_TILE_W {
             let rows = n.div_ceil(cols);
             let total_h = rows as f32 * size.y + (rows - 1) as f32 * TILE_GAP;
             let top = area.center().y - (total_h + below) / 2.0;
             grid_bottom = top + total_h;
-            for (i, tile) in tiles.iter().enumerate() {
-                let (row, col) = (i / cols, i % cols);
-                let in_row = if row == rows - 1 { n - row * cols } else { cols };
-                let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
-                let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
-                let rect = place_tile(ui.ctx(), tile.id, tile.screen, false, Rect::from_min_size(min, size));
-                let watching = tile.screen && watched.iter().any(|(s, _)| *s == tile.id);
-                let resp = paint_tile(ui, t, rect, tile, watching, false, names);
-                if let Some(act) = tile_buttons(ui, rect, tile, watching, names) {
-                    tile_act = Some((tile.id, act));
-                }
-                if resp.clicked() {
-                    clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
-                }
-                if resp.secondary_clicked() {
-                    menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
-                }
-            }
+            let slots: Vec<Rect> = (0..tiles.len())
+                .map(|i| {
+                    let (row, col) = (i / cols, i % cols);
+                    let in_row = if row == rows - 1 { n - row * cols } else { cols };
+                    let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
+                    let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
+                    Rect::from_min_size(min, size)
+                })
+                .collect();
+            hits = draw_tiles(ui, t, &tiles, &slots, None, &watched, drag.as_ref(), names);
         } else {
             // Many people: fixed-size tiles that scroll.
             let size = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
             let cols = (((area.width() + TILE_GAP) / (size.x + TILE_GAP)).floor() as usize).max(1);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            egui::ScrollArea::vertical().id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
-                let rows = n.div_ceil(cols);
-                let row_w = cols as f32 * size.x + (cols - 1) as f32 * TILE_GAP;
-                let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (size.y + TILE_GAP)), Sense::hover());
-                let left = space.center().x - row_w / 2.0;
-                for (i, tile) in tiles.iter().enumerate() {
-                    let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
-                    // (Eased within the list, so scrolling stays put.)
-                    let off = space.min.to_vec2();
-                    let key = egui::Id::new(("tile_listed", tile.id.0, tile.screen));
-                    let rect = super::motion::moved(ui.ctx(), key, Rect::from_min_size(min - off, size), None).translate(off);
-                    let watching = tile.screen && watched.iter().any(|(s, _)| *s == tile.id);
-                    let resp = paint_tile(ui, t, rect, tile, watching, false, names);
-                    if let Some(act) = tile_buttons(ui, rect, tile, watching, names) {
-                        tile_act = Some((tile.id, act));
+            hits = egui::ScrollArea::vertical()
+                .id_salt("call_tiles")
+                .auto_shrink([false, false])
+                .show(&mut child, |ui| {
+                    let rows = n.div_ceil(cols);
+                    let row_w = cols as f32 * size.x + (cols - 1) as f32 * TILE_GAP;
+                    let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (size.y + TILE_GAP)), Sense::hover());
+                    let left = space.center().x - row_w / 2.0;
+                    let slots: Vec<Rect> = (0..tiles.len())
+                        .map(|i| Rect::from_min_size(pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP)), size))
+                        .collect();
+                    if let (true, Some(p)) = (drag.is_some(), ui.input(|i| i.pointer.interact_pos())) {
+                        super::sidebar::drag_scroll(ui, p);
                     }
-                    if resp.clicked() {
-                        clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
-                    }
-                    if resp.secondary_clicked() {
-                        menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
-                    }
-                }
-            });
+                    draw_tiles(ui, t, &tiles, &slots, Some(space.min), &watched, drag.as_ref(), names)
+                })
+                .inner;
         }
+        let Hits { clicked, menu, act: tile_act, started, over } = hits;
+        if let (Some(d), Some(over)) = (&drag, over) {
+            if let Some(order) = self.golive_ui.tile_order.get_mut(&channel) {
+                move_to(order, d.key, (tiles[over].id, tiles[over].screen));
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some((i, grab)) = started {
+            let before = self.golive_ui.tile_order.entry(channel).or_insert_with(|| all_keys.clone()).clone();
+            drag = Some(TileDrag { channel, key: (tiles[i].id, tiles[i].screen), grab, before });
+            ui.ctx().request_repaint();
+        }
+        if drag.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        self.golive_ui.tile_drag = drag;
         if let Some((uid, at)) = menu {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
@@ -681,11 +980,22 @@ impl RustCord {
         }
         if let Some((i, at)) = clicked {
             let tile = &tiles[i];
-            match tile_click(tile.screen, watched.iter().any(|(s, _)| *s == tile.id), tile.me, tile.preview.is_some()) {
-                TileClick::Stage => self.focus_stream(Some(tile.id)),
-                TileClick::Watch => self.watch_from_list(tile.id, channel),
+            match tile_click(tile.screen, watched.iter().any(|(s, _)| *s == tile.id), tile.me, in_this_call && !tile.ringing) {
+                // Again on the one already on the stage: back to the grid.
+                TileClick::Stage => self.focus_stream((on_stage != Some(tile.id)).then_some(tile.id)),
+                TileClick::Watch => {
+                    // Popped out: the main window stays where it is.
+                    if self.golive_ui.popout && self.voice.as_ref().is_some_and(|v| v.channel == channel && v.connected) {
+                        self.watch_stream(tile.id);
+                    } else {
+                        self.watch_from_list(tile.id, channel);
+                    }
+                    if self.watching.iter().any(|w| w.streamer == tile.id) {
+                        self.focus_stream(Some(tile.id));
+                    }
+                }
                 TileClick::OwnStream => self.focus_own_stream(),
-                // A camera: onto the stage, as in Discord (its menu still has Profile).
+                // A person: onto the stage, or back off it (their menu still has Profile).
                 TileClick::Camera => self.focus_camera(tile.id),
                 TileClick::Profile => {
                     if let Some(user) = tile.person.user.clone() {
@@ -908,11 +1218,10 @@ impl RustCord {
         let muted = self.self_mute || self.self_deaf || server_mute;
         let cy = bar.center().y;
         let (btn, gap, pad) = (40.0, 8.0, 4.0);
-        let group1_w = btn + 20.0 + gap + btn + pad * 2.0;
-        let group2_w = btn * 3.0 + gap * 2.0 + pad * 2.0;
-        let hang_w = 66.0;
-        let total = group1_w + 12.0 + group2_w + 12.0 + hang_w;
-        let mut x = bar.center().x - total / 2.0;
+        let fit = bar_fit(bar.left(), bar.right());
+        let nub_w = if fit.chevron { 20.0 } else { 0.0 };
+        let (group1_w, group2_w, hang_w) = (fit.group1_w(), BarFit::GROUP2_W, fit.hang_w());
+        let mut x = fit.x;
         let group = |ui: &mut Ui, r: Rect| {
             ui.painter().rect_filled(r, 12.0, SECTION_BG);
             ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0_f32, SECTION_BORDER));
@@ -921,7 +1230,7 @@ impl RustCord {
         let g1 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group1_w, 50.0));
         group(ui, g1);
         let mic = Rect::from_min_size(pos2(g1.left() + pad, cy - 20.0), vec2(btn, btn));
-        let nub = Rect::from_min_size(pos2(mic.right(), cy - 20.0), vec2(20.0, btn));
+        let nub = Rect::from_min_size(pos2(mic.right(), cy - 20.0), vec2(nub_w, btn));
         let mr = ui.interact(mic, egui::Id::new("call_mic"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let nr = ui.interact(nub, egui::Id::new("call_mic_more"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let open = self.voice_menu_open(VoiceMenuKind::CallMic);
@@ -932,11 +1241,15 @@ impl RustCord {
             (false, false) => Color32::TRANSPARENT,
         };
         let face = super::juice::squash(ui.ctx(), mr.id, mr.clicked(), mic);
-        ui.painter().rect_filled(face, left_half(8.0), fill(mr.hovered()));
-        ui.painter().rect_filled(nub, right_half(8.0), fill(nr.hovered() || open));
+        ui.painter().rect_filled(face, if fit.chevron { left_half(8.0) } else { Rounding::same(8.0) }, fill(mr.hovered()));
+        if fit.chevron {
+            ui.painter().rect_filled(nub, right_half(8.0), fill(nr.hovered() || open));
+        }
         let color = if muted { MUTED_RED } else { Color32::WHITE };
         ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(24.0), color);
-        ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
+        if fit.chevron {
+            ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
+        }
         let mr = mr.on_hover_text(crate::i18n::tr(if server_mute { "Server Muted" } else if muted { "Unmute" } else { "Mute" }));
         if mr.clicked() {
             self.toggle_self_mute();
@@ -965,46 +1278,48 @@ impl RustCord {
         x = g1.right() + 12.0;
 
         // Share screen, soundboard, more.
-        let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
-        group(ui, g2);
-        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
-        let live = self.go_live.is_some();
-        let can_share = live || self.can_go_live();
-        let (fill, hover, tip) = if live {
-            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
-        } else {
-            let tip = if can_share {
-                "Share Your Screen"
-            } else if self.golive_ui.picking.is_some() {
-                "Waiting for your desktop's screen picker…"
+        if fit.share {
+            let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
+            group(ui, g2);
+            let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
+            let live = self.go_live.is_some();
+            let can_share = live || self.can_go_live();
+            let (fill, hover, tip) = if live {
+                (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
             } else {
-                "Share Your Screen (once you're connected)"
+                let tip = if can_share {
+                    "Share Your Screen"
+                } else if self.golive_ui.picking.is_some() {
+                    "Waiting for your desktop's screen picker…"
+                } else {
+                    "Share Your Screen (once you're connected)"
+                };
+                (Color32::TRANSPARENT, overlay(0.16), tip)
             };
-            (Color32::TRANSPARENT, overlay(0.16), tip)
-        };
-        let sr = square_button(ui, slot(0), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
-        if sr.clicked() {
-            if live {
-                self.stop_go_live();
-            } else {
-                self.open_share_picker();
+            let sr = square_button(ui, slot(0), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
+            if sr.clicked() {
+                if live {
+                    self.stop_go_live();
+                } else {
+                    self.open_share_picker();
+                }
             }
+            let sb_open = self.soundboard_open();
+            let sb = slot(1);
+            let br = square_button(ui, sb, egui::Id::new("call_soundboard"), if sb_open { overlay(0.2) } else { Color32::TRANSPARENT }, overlay(0.16), crate::ui::soundboard::SOUNDBOARD, Color32::WHITE, "Open Soundboard");
+            self.soundboard_anchor(sb);
+            if br.clicked() {
+                self.toggle_soundboard(sb);
+            }
+            let more = slot(2);
+            let more_open = self.voice_menu_open(VoiceMenuKind::CallMore);
+            let mo = square_button(ui, more, egui::Id::new("call_more"), if more_open { overlay(0.2) } else { Color32::TRANSPARENT }, overlay(0.16), icon::MORE, Color32::WHITE, "More Options");
+            self.voice_menu_anchor(VoiceMenuKind::CallMore, more);
+            if mo.clicked() {
+                self.toggle_voice_menu(VoiceMenuKind::CallMore, more);
+            }
+            x = g2.right() + 12.0;
         }
-        let sb_open = self.soundboard_open();
-        let sb = slot(1);
-        let br = square_button(ui, sb, egui::Id::new("call_soundboard"), if sb_open { overlay(0.2) } else { Color32::TRANSPARENT }, overlay(0.16), crate::ui::soundboard::SOUNDBOARD, Color32::WHITE, "Open Soundboard");
-        self.soundboard_anchor(sb);
-        if br.clicked() {
-            self.toggle_soundboard(sb);
-        }
-        let more = slot(2);
-        let more_open = self.voice_menu_open(VoiceMenuKind::CallMore);
-        let mo = square_button(ui, more, egui::Id::new("call_more"), if more_open { overlay(0.2) } else { Color32::TRANSPARENT }, overlay(0.16), icon::MORE, Color32::WHITE, "More Options");
-        self.voice_menu_anchor(VoiceMenuKind::CallMore, more);
-        if mo.clicked() {
-            self.toggle_voice_menu(VoiceMenuKind::CallMore, more);
-        }
-        x = g2.right() + 12.0;
 
         // Hang up (or, while watching a stream, stop watching).
         let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
@@ -1021,7 +1336,7 @@ impl RustCord {
         ui.painter().rect_stroke(end, 12.0, Stroke::new(1.0_f32, SECTION_BORDER));
 
         // Left edge: Invite, a bare icon as in Discord.
-        if can_invite {
+        if can_invite && fit.share {
             let inv = Rect::from_center_size(pos2(bar.left() + 28.0, cy), vec2(24.0, 24.0));
             let r = ui.interact(inv.expand(4.0), egui::Id::new("call_tray_invite"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().text(inv.center(), Align2::CENTER_CENTER, ADD_PERSON, icon_font(24.0), if r.hovered() { Color32::WHITE } else { t.interactive_normal });
@@ -1031,15 +1346,27 @@ impl RustCord {
                 }
             }
         }
+        // Far right: the voice chat into its own window, and back.
+        let (pop_in, pop_size) = if fit.side { (34.0, 40.0) } else { (24.0, 32.0) };
+        let pop = Rect::from_center_size(pos2(bar.right() - pop_in, cy), vec2(pop_size, pop_size));
+        let tip = if self.golive_ui.popout { "Return to Main Window" } else { "Pop Out Call" };
+        if round_button(ui, pop, egui::Id::new("call_popout"), Color32::TRANSPARENT, overlay(0.16), crate::style::icon::OPEN_EXTERNAL, 17.0, t.header_primary, tip).clicked() {
+            self.toggle_voice_popout(ui.ctx());
+        }
+        if !fit.side {
+            ui.data_mut(|d| d.remove::<bool>(egui::Id::new("call_stream_volume_open")));
+            return;
+        }
+        let edge = bar.right() - 46.0;
         if self.camera.focused.is_some() || self.golive_ui.own_stage {
             // A camera or your own stream on the stage: full screen, and back to the grid.
-            let full = Rect::from_center_size(pos2(bar.right() - 34.0, cy), vec2(40.0, 40.0));
+            let full = Rect::from_center_size(pos2(edge - 34.0, cy), vec2(40.0, 40.0));
             let on = self.camera.fullscreen;
             let (glyph, tip) = if on { (crate::golive::EXIT_FULLSCREEN, "Exit Full Screen") } else { (crate::golive::FULLSCREEN, "Full Screen") };
             if round_button(ui, full, egui::Id::new("call_camera_fullscreen"), Color32::TRANSPARENT, overlay(0.16), glyph, 17.0, t.header_primary, tip).clicked() {
                 self.toggle_camera_fullscreen();
             }
-            let lay = Rect::from_center_size(pos2(bar.right() - 80.0, cy), vec2(40.0, 40.0));
+            let lay = Rect::from_center_size(pos2(edge - 80.0, cy), vec2(40.0, 40.0));
             if round_button(ui, lay, egui::Id::new("call_camera_grid"), Color32::TRANSPARENT, overlay(0.16), "", 17.0, t.header_primary, "Grid View").clicked() {
                 self.camera.focused = None;
                 self.golive_ui.own_stage = false;
@@ -1049,13 +1376,13 @@ impl RustCord {
         } else if let Some((streamer, volume, fullscreen, muted)) = focused {
             // Right end: stream volume (click for the slider), full screen and,
             // while a stream is on the stage, Discord's grid view.
-            let full = Rect::from_center_size(pos2(bar.right() - 34.0, cy), vec2(40.0, 40.0));
-            let vol = Rect::from_center_size(pos2(bar.right() - 80.0, cy), vec2(40.0, 40.0));
+            let full = Rect::from_center_size(pos2(edge - 34.0, cy), vec2(40.0, 40.0));
+            let vol = Rect::from_center_size(pos2(edge - 80.0, cy), vec2(40.0, 40.0));
             if round_button(ui, full, egui::Id::new("call_fullscreen"), Color32::TRANSPARENT, overlay(0.16), if fullscreen { crate::golive::EXIT_FULLSCREEN } else { crate::golive::FULLSCREEN }, 17.0, t.header_primary, if fullscreen { "Exit Full Screen" } else { "Full Screen" }).clicked() {
                 self.toggle_watch_fullscreen(streamer);
             }
             if !self.golive_ui.stream_grid {
-                let lay = Rect::from_center_size(pos2(bar.right() - 126.0, cy), vec2(40.0, 40.0));
+                let lay = Rect::from_center_size(pos2(edge - 126.0, cy), vec2(40.0, 40.0));
                 if round_button(ui, lay, egui::Id::new("call_grid_view"), Color32::TRANSPARENT, overlay(0.16), "", 17.0, t.header_primary, "Grid View").clicked() {
                     self.focus_stream(None);
                 }
@@ -1104,6 +1431,50 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
     }
+}
+
+/// Where the call bar's centre group starts: centred, but clear of the buttons
+/// on the right (192 px) and, before that, of Invite on the left (48 px).
+fn bar_x(left: f32, right: f32, total: f32) -> f32 {
+    ((left + right - total) / 2.0).min(right - 192.0 - total).max(left + 48.0)
+}
+
+/// What of the call bar fits, and where its centre group starts. Mute, camera,
+/// hang up and pop out / return always do.
+#[derive(Debug, Clone, Copy)]
+struct BarFit {
+    /// The mic's options chevron (right-clicking the mic opens them too).
+    chevron: bool,
+    /// Share screen, soundboard, more (and Invite).
+    share: bool,
+    /// Full screen, grid view and stream volume on the right.
+    side: bool,
+    x: f32,
+}
+
+impl BarFit {
+    const GROUP2_W: f32 = 40.0 * 3.0 + 8.0 * 2.0 + 4.0 * 2.0;
+
+    fn group1_w(&self) -> f32 {
+        40.0 * 2.0 + 8.0 + 4.0 * 2.0 + if self.chevron { 20.0 } else { 0.0 }
+    }
+
+    fn hang_w(&self) -> f32 {
+        if self.chevron { 66.0 } else { 48.0 }
+    }
+
+    fn total(&self) -> f32 {
+        self.group1_w() + 12.0 + if self.share { Self::GROUP2_W + 12.0 } else { 0.0 } + self.hang_w()
+    }
+}
+
+fn bar_fit(left: f32, right: f32) -> BarFit {
+    let w = right - left;
+    let mut fit = BarFit { chevron: w >= 302.0, share: w >= 460.0, side: w >= 590.0, x: 0.0 };
+    let total = fit.total();
+    // Narrow: only the pop-out button (44 px) is left on the right.
+    fit.x = if fit.side { bar_x(left, right, total) } else { ((left + right - total) / 2.0).min(right - 44.0 - total).max(left) };
+    fit
 }
 
 /// A 40 px call-bar button (Discord's rounded square). Returns the response.
@@ -1239,7 +1610,7 @@ fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool, st
 }
 
 fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool, stage: bool, names: bool) -> egui::Response {
-    let resp = ui.interact(rect, egui::Id::new(("call_tile", tile.id.0, tile.screen, stage)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let resp = ui.interact(rect, egui::Id::new(("call_tile", tile.id.0, tile.screen, stage)), if stage { Sense::click() } else { Sense::click_and_drag() }).on_hover_cursor(CursorIcon::PointingHand);
     let r = TILE_RADIUS;
     let p = ui.painter_at(rect.expand(2.0));
     let person = &tile.person;
@@ -1255,6 +1626,16 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
             p.rect_filled(rect, r, person.color);
         }
     }
+    if tile.screen {
+        p.rect_filled(rect, r, Color32::from_black_alpha(190));
+        // Waiting for a picture (a loaded thumbnail paints over this).
+        if tile.preview.is_none() {
+            p.text(rect.center() - vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(26.0), t.text_muted);
+            if rect.height() >= 130.0 {
+                p.text(rect.center() + vec2(0.0, 4.0), Align2::CENTER_CENTER, crate::i18n::tr("Loading…"), FontId::proportional(14.0), t.text_muted);
+            }
+        }
+    }
     if let Some(url) = &tile.stream_preview {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
@@ -1265,8 +1646,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
     } else {
         ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("call_speaking", tile.id.0, tile.screen)), tile.speaking, 0.16, egui::emath::easing::cubic_out)
     };
-    let show_avatar = tile.preview.is_some() || tile.stream_preview.is_none() || rect.height() < 130.0;
-    if show_avatar {
+    if !tile.screen {
         // 80 px, as in Discord, smaller only in small tiles.
         let size = (rect.height() * 0.45).min(80.0);
         let av = Rect::from_center_size(rect.center(), vec2(size, size));
@@ -1392,6 +1772,56 @@ mod tests {
     }
 
     #[test]
+    fn dragged_tiles_keep_their_order() {
+        let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, color2: None });
+        let tile = |id| Tile { id: Id(id), person: person.clone(), muted: false, deafened: false, server: false, speaking: false, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, stream_muted: None };
+        let ids = |tiles: &[Tile]| tiles.iter().map(|t| t.id.0).collect::<Vec<_>>();
+        let k = |id| (Id(id), false);
+        let mut order = vec![k(2), k(1)];
+        let mut tiles = [tile(1), tile(3), tile(2)];
+        arrange(&mut order, &mut tiles);
+        assert_eq!(ids(&tiles), [2, 1, 3], "saved order, newcomer at the end");
+        let mut left = [tile(3), tile(1)];
+        arrange(&mut order, &mut left);
+        assert_eq!(ids(&left), [1, 3]);
+        let mut back = [tile(1), tile(2), tile(3)];
+        arrange(&mut order, &mut back);
+        assert_eq!(ids(&back), [2, 1, 3], "who left returns to their place");
+        move_to(&mut order, k(2), k(3));
+        assert_eq!(order, [k(1), k(3), k(2)]);
+        move_to(&mut order, k(2), k(1));
+        assert_eq!(order, [k(2), k(1), k(3)]);
+        move_to(&mut order, k(9), k(1));
+        move_to(&mut order, k(1), k(9));
+        assert_eq!(order, [k(2), k(1), k(3)]);
+    }
+
+    #[test]
+    fn call_bar_keeps_clear_of_its_side_buttons() {
+        let total = 350.0;
+        assert_eq!(bar_x(0.0, 1200.0, total), 425.0, "centred when there's room");
+        // The popped-out window at its narrowest.
+        let x = bar_x(0.0, 600.0, total);
+        assert!(x >= 48.0 && x + total <= 600.0 - 192.0);
+        assert_eq!(bar_x(0.0, 500.0, total), 48.0, "too narrow for both: the left wins");
+    }
+
+    #[test]
+    fn call_bar_drops_buttons_instead_of_overlapping() {
+        for w in 240..=1200 {
+            let w = w as f32;
+            let fit = bar_fit(0.0, w);
+            // Left of the pop-out button, or of all three side buttons.
+            let limit = w - if fit.side { 192.0 } else { 40.0 };
+            assert!(fit.x >= 0.0 && fit.x + fit.total() <= limit, "{w}: {fit:?}");
+        }
+        let small = bar_fit(0.0, 240.0);
+        assert!(!small.chevron && !small.share && !small.side);
+        let wide = bar_fit(0.0, 1200.0);
+        assert!(wide.chevron && wide.share && wide.side);
+    }
+
+    #[test]
     fn dm_avatars_fit_narrow_calls() {
         let (size, gap) = dm_avatar_layout(500.0, 200.0, 4);
         assert_eq!(size, 80.0);
@@ -1464,6 +1894,10 @@ impl RustCord {
         let connected = self.voice.as_ref().is_some_and(|v| v.channel == channel && v.connected);
         let there = self.store.voice.get(&channel).cloned().unwrap_or_default();
         let ringing = self.calls.get(&channel).map(|c| c.ringing.clone()).unwrap_or_default();
+        if self.golive_ui.popout && in_call {
+            self.popout_placeholder(ui, area);
+            return;
+        }
         let bar_h = 76.0;
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - bar_h));
         let watched = in_call.then(|| self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()))).flatten();

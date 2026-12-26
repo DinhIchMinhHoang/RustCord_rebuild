@@ -3597,7 +3597,7 @@
   "This is the beginning of your direct message history with {name}.": "Viestihistoriasi käyttäjän {name} kanssa alkaa tästä.",
   "This is the channel that we send system event messages to.": "Tämä on kanava, johon järjestelmän tapahtumaviestit lähetetään.",
   "This is the start of the #{name} channel.": "Tämä on kanavan #{name} alku.",
-  "This is what others in the call will see.": "Tämän muut puhelussa näkevät.",
+  "Others in the call see this unmirrored.": "Muut puhelussa näkevät tämän peilaamattomana.",
   "This is your brand new, shiny server.": "Tämä on upouusi, kiiltävä palvelimesi.",
   "This kind of channel isn't supported in RustCord yet.": "RustCord ei vielä tue tällaista kanavaa.",
   "This link is taking you to the following website": "Tämä linkki ohjaa sinut seuraavalle verkkosivustolle",

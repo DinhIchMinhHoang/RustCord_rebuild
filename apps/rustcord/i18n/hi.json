@@ -3603,7 +3603,7 @@
   "This is the beginning of your direct message history with {name}.": "ये {name} के साथ आपके डायरेक्ट मैसेज की हिस्ट्री की शुरुआत है.",
   "This is the channel that we send system event messages to.": "ये वो चैनल है जिस पर हम सिस्टम इवेंट मैसेज भेजते हैं.",
   "This is the start of the #{name} channel.": "यह #{name} चैनल का स्टार्ट है.",
-  "This is what others in the call will see.": "कॉल में बाकी लोग यही देखेंगे.",
+  "Others in the call see this unmirrored.": "कॉल में बाकी लोग इसे बिना मिरर किए देखते हैं.",
   "This is your brand new, shiny server.": "यह आपका बिल्कुल नया, चमचमाता सर्वर है.",
   "This kind of channel isn't supported in RustCord yet.": "इस तरह का चैनल RustCord में अभी सपोर्ट नहीं है.",
   "This link is taking you to the following website": "ये लिंक आपको नीचे दिए गए वेबसाइट पर ले जा रहा है",

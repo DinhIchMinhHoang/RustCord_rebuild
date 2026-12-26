@@ -3605,7 +3605,7 @@
   "This is the beginning of your direct message history with {name}.": "Това е началото на твоята хронология на директните съобщения с(ъс) {name}.",
   "This is the channel that we send system event messages to.": "Това е каналът, до който изпращаме съобщения за системни събития.",
   "This is the start of the #{name} channel.": "Това е началото на канала #{name}.",
-  "This is what others in the call will see.": "Това ще видят останалите в разговора.",
+  "Others in the call see this unmirrored.": "Останалите в разговора виждат това без огледален образ.",
   "This is your brand new, shiny server.": "Това е твоят чисто нов, лъскав сървър.",
   "This kind of channel isn't supported in RustCord yet.": "Този вид канал още не се поддържа в RustCord.",
   "This link is taking you to the following website": "Тази връзка ще те отведе до следния уебсайт",

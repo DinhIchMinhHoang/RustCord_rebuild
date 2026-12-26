@@ -1,4 +1,7 @@
 {
+  "Pop Out Call": "Mở cuộc gọi trong cửa sổ riêng",
+  "Return to Main Window": "Quay lại cửa sổ chính",
+  "This call is open in its own window.": "Cuộc gọi này đang mở trong cửa sổ riêng.",
   "Crowded-room voice isolation (Nearfield)": "Tách giọng trong phòng đông người (Nearfield)",
   "Enhanced noise suppression (DeepFilterNet)": "Chặn tiếng ồn nâng cao (DeepFilterNet)",
   "For crowded rooms and far-away voices: removes background chatter. Works at 16 kHz (nothing above 8 kHz), adds about 50 ms of delay and more processor time, and does not remove a clear person speaking next to you.": "Dành cho nơi đông người và giọng nói ở xa: loại bỏ tiếng nói chuyện nền. Chạy ở 16 kHz (không có âm trên 8 kHz), thêm khoảng 50 ms độ trễ và tốn thêm bộ xử lý, không loại bỏ được người nói rõ ngay cạnh bạn.",
@@ -3600,7 +3603,7 @@
   "This is the beginning of your direct message history with {name}.": "Đây là phần mở đầu trong lịch sử các tin nhắn trực tiếp của bạn với {name}.",
   "This is the channel that we send system event messages to.": "Đây là kênh mà chúng tôi gửi thông báo sự kiện hệ thống.",
   "This is the start of the #{name} channel.": "Đây là sự khởi đầu của kênh #{name}.",
-  "This is what others in the call will see.": "Đây là những gì người khác trong cuộc gọi sẽ thấy.",
+  "Others in the call see this unmirrored.": "Người khác trong cuộc gọi thấy hình này không bị lật gương.",
   "This is your brand new, shiny server.": "Đây là máy chủ mới tinh của bạn.",
   "This kind of channel isn't supported in RustCord yet.": "Loại kênh này chưa được hỗ trợ trong RustCord.",
   "This link is taking you to the following website": "Liên kết này sẽ đưa bạn tới trang web sau",

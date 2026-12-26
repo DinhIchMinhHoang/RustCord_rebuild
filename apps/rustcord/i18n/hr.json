@@ -3580,7 +3580,7 @@
   "This is the beginning of your direct message history with {name}.": "Ovo je početak tvoje povijesti razmjene direktnih poruka s korisnikom {name}.",
   "This is the channel that we send system event messages to.": "Ovo je kanal na koji šaljemo poruke o događajima sustava.",
   "This is the start of the #{name} channel.": "Ovo je početak #{name} kanala.",
-  "This is what others in the call will see.": "Ovo će vidjeti drugi u pozivu.",
+  "Others in the call see this unmirrored.": "Drugi u pozivu ovo vide bez zrcaljenja.",
   "This is your brand new, shiny server.": "Ovo je tvoj potpuno novi, sjajni server.",
   "This kind of channel isn't supported in RustCord yet.": "Ova vrsta kanala još nije podržana u RustCordu.",
   "This link is taking you to the following website": "Ovaj te link vodi na sljedeću web stranicu",

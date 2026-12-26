@@ -3601,7 +3601,7 @@
   "This is the beginning of your direct message history with {name}.": "這是您與 {name} 私人訊息記錄的開頭。",
   "This is the channel that we send system event messages to.": "這是我們傳送系統活動訊息的頻道。",
   "This is the start of the #{name} channel.": "這就是 #{name} 頻道的起點。",
-  "This is what others in the call will see.": "這是通話中其他人將看到的畫面。",
+  "Others in the call see this unmirrored.": "通話中其他人看到的是未鏡像的畫面。",
   "This is your brand new, shiny server.": "這是你全新閃亮的伺服器。",
   "This kind of channel isn't supported in RustCord yet.": "RustCord 尚不支援此類頻道。",
   "This link is taking you to the following website": "這個連結將帶您前往以下網站",

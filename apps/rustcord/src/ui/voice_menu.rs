@@ -722,7 +722,8 @@ impl RustCord {
                             if item_row(ui, &t, None, "Profile", false).clicked() {
                                 acts.push(Act::Profile(uid));
                             }
-                            if item_row(ui, &t, None, "Mention", false).clicked() {
+                            // (Not from the popped-out window: it has no message box.)
+                            if !(self.golive_ui.popout && self.golive_ui.popout_owns_overlays) && item_row(ui, &t, None, "Mention", false).clicked() {
                                 acts.push(Act::Mention(uid));
                             }
                             if !is_me && item_row(ui, &t, None, "Message", false).clicked() {
@@ -1028,7 +1029,13 @@ impl RustCord {
                 }
                 Act::WatchStream(uid) => {
                     if let Some((_, ch)) = place {
-                        self.watch_from_list(uid, ch);
+                        // From the popped-out window: the main one stays where it is.
+                        let popped = self.golive_ui.popout && self.golive_ui.popout_owns_overlays;
+                        if popped && self.voice.as_ref().is_some_and(|v| v.channel == ch && v.connected) {
+                            self.watch_stream(uid);
+                        } else {
+                            self.watch_from_list(uid, ch);
+                        }
                     }
                     close = true;
                 }

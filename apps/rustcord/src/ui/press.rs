@@ -37,7 +37,8 @@ struct Pressed {
 
 #[derive(Default)]
 struct State {
-    pressed: Option<Pressed>,
+    /// (By window: each ends its own frame.)
+    pressed: egui::ViewportIdMap<Pressed>,
     /// Widgets that asked for the look on part of themselves this frame (or
     /// though they drag): id → the part that shrinks.
     targets: Vec<(Id, Rect)>,
@@ -54,12 +55,13 @@ pub fn target(id: Id, visual: Rect) {
     STATE.with(|s| s.borrow_mut().targets.push((id, visual)));
 }
 
-/// Find the pressed widget and shrink what it painted. Once a frame, after
-/// everything is drawn.
+/// Find the pressed widget and shrink what it painted. Once a frame in each
+/// window, after everything in it is drawn.
 pub fn end_frame(ctx: &egui::Context) {
+    let window = ctx.viewport_id();
     let targets = STATE.with(|s| std::mem::take(&mut s.borrow_mut().targets));
     if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
-        STATE.with(|s| s.borrow_mut().pressed = None);
+        STATE.with(|s| s.borrow_mut().pressed.clear());
         return;
     }
     let visual_of = |r: &egui::Response| targets.iter().find(|(id, _)| *id == r.id).map(|(_, v)| *v);
@@ -80,7 +82,7 @@ pub fn end_frame(ctx: &egui::Context) {
     let spring = Spring::PRESS;
     let (id, depth) = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let mut p = match (s.pressed, &held) {
+        let mut p = match (s.pressed.get(&window).copied(), &held) {
             // A new press starts from rest.
             (Some(p), Some(r)) if p.id != r.id => Pressed { id: r.id, x0: -1.0, v0: 0.0, since: now, target: 1.0 },
             (None, Some(r)) => Pressed { id: r.id, x0: -1.0, v0: 0.0, since: now, target: 1.0 },
@@ -100,10 +102,10 @@ pub fn end_frame(ctx: &egui::Context) {
         }
         let settled = spring.settled(x, v);
         if settled && target == 0.0 {
-            s.pressed = None;
+            s.pressed.remove(&window);
             return (None, 0.0);
         }
-        s.pressed = Some(p);
+        s.pressed.insert(window, p);
         if !settled {
             ctx.request_repaint();
         }

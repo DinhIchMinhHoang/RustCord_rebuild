@@ -1350,8 +1350,14 @@ impl GlutinWindowContext {
 
             // try setting swap interval. but its not absolutely necessary, so don't panic on failure.
             log::trace!("made context current. setting swap interval for surface");
-            if let Err(err) = gl_surface.set_swap_interval(&current_gl_context, self.swap_interval)
-            {
+            // RustCord: immediate viewports swap inside the root's frame, so with
+            // vsync each one waits for the display too and halves the frame rate.
+            let swap_interval = if viewport_id != ViewportId::ROOT {
+                glutin::surface::SwapInterval::DontWait
+            } else {
+                self.swap_interval
+            };
+            if let Err(err) = gl_surface.set_swap_interval(&current_gl_context, swap_interval) {
                 log::warn!("Failed to set swap interval due to error: {err}");
             }
 

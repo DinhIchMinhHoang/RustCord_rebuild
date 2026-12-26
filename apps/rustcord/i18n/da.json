@@ -3570,7 +3570,7 @@
   "This is the beginning of your direct message history with {name}.": "Dette er begyndelsen af din direkte beskedhistorik med {name}.",
   "This is the channel that we send system event messages to.": "Det her er kanalen, vi sender beskeder om systembegivenheder til.",
   "This is the start of the #{name} channel.": "Dette er starten på #{name} kanalen.",
-  "This is what others in the call will see.": "Det er dette, andre i opkaldet vil se.",
+  "Others in the call see this unmirrored.": "Andre i opkaldet ser det uden spejlvending.",
   "This is your brand new, shiny server.": "Det er din splinternye, skinnende server.",
   "This kind of channel isn't supported in RustCord yet.": "Denne type kanal understøttes ikke i RustCord endnu.",
   "This link is taking you to the following website": "Dette link tager dig til følgende hjemmeside",

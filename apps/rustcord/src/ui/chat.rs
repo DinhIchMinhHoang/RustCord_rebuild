@@ -1911,13 +1911,16 @@ impl RustCord {
                         ui.add(title);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, 6.0, t.bg_hover);
+                        // (A popped out call's chat is the whole main window: nothing to close.)
+                        if !(self.golive_ui.popout && self.voice.as_ref().is_some_and(|v| v.channel == ch)) {
+                            let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(r, 6.0, t.bg_hover);
+                            }
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), t.interactive_normal);
+                            close = resp.on_hover_text(crate::i18n::tr(if thread { "Close Thread" } else { "Close Chat" })).clicked();
                         }
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), t.interactive_normal);
-                        close = resp.on_hover_text(crate::i18n::tr(if thread { "Close Thread" } else { "Close Chat" })).clicked();
                         if thread {
                             self.thread_options(ui, ch);
                         }

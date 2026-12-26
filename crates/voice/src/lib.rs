@@ -624,7 +624,7 @@ pub struct Camera {
     video: Mutex<Option<screen::Video>>,
 }
 impl Camera {
-    /// Open `device` (an id from [`cameras`]) at up to 720p, 30 pictures a second.
+    /// Open `device` (an id from [`cameras`]) at up to 1080p, 60 pictures a second.
     /// Blocking (opening a camera takes up to a second): call it off the UI thread.
     /// `wake` is called (from any thread) when a new preview picture is ready.
     pub fn open(device: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Camera, String> {
@@ -635,8 +635,10 @@ impl Camera {
             }
             let source = screen::SourceId::parse(device).ok_or("Unknown camera")?;
             let screen::SourceId::Camera(id) = source else { return Err("Unknown camera".into()) };
-            let size = screen::camera::size(id, (1280, 720))?;
-            let quality = StreamQuality { max_height: 720, fps: 30 };
+            let (size, rate) = screen::camera::size(id, (1920, 1080))?;
+            // A 30 fps camera is sent at 30 (0: it doesn't say).
+            let fps = if rate > 0.0 && rate < 50.0 { 30 } else { 60 };
+            let quality = StreamQuality { max_height: 1080, fps };
             let mut settings = screen::Settings::new(source, size, quality, false)?;
             settings.cursor = false;
             let preview = video_receive::Output::new(wake);
@@ -650,8 +652,8 @@ impl Camera {
             Err("Cameras are available on Windows, Linux and macOS only".into())
         }
     }
-    /// The latest picture (cheap: a shared picture), at most 15 new ones per second and
-    /// only while this is being read.
+    /// The latest picture (cheap: a shared picture), at most 60 new ones per second
+    /// (15 on Linux) and only while this is being read.
     pub fn preview(&self) -> Option<VideoFrame> {
         self.preview_wanted.store(true, Ordering::Release);
         self.preview.latest()

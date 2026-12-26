@@ -3581,7 +3581,7 @@
   "This is the beginning of your direct message history with {name}.": "Dette er begynnelsen av meldingshistorikken mellom deg og {name}.",
   "This is the channel that we send system event messages to.": "Vi sender meldinger om systemhendelser til denne kanalen.",
   "This is the start of the #{name} channel.": "Dette er begynnelsen av #{name}-kanalen.",
-  "This is what others in the call will see.": "Dette er det andre i samtalen vil se.",
+  "Others in the call see this unmirrored.": "Andre i samtalen ser dette uten speilvending.",
   "This is your brand new, shiny server.": "Dette er den splitter nye serveren din.",
   "This kind of channel isn't supported in RustCord yet.": "Denne typen kanal støttes ikke i RustCord ennå.",
   "This link is taking you to the following website": "Lenken tar deg til det følgende nettstedet",

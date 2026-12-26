@@ -465,7 +465,14 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+    /// One per window: each ends its own frame, with its own layers.
+    static STATE: RefCell<egui::ViewportIdMap<State>> = RefCell::new(Default::default());
+}
+
+/// The state of the window being drawn.
+fn state<R>(ctx: &egui::Context, f: impl FnOnce(&mut State) -> R) -> R {
+    let window = ctx.viewport_id();
+    STATE.with(|s| f(s.borrow_mut().entry(window).or_default()))
 }
 
 pub fn enabled() -> bool {
@@ -477,7 +484,7 @@ pub fn enabled() -> bool {
 pub fn tag(ui: &egui::Ui, motion: Motion, key: u64) {
     if enabled() {
         let layer = ui.layer_id();
-        STATE.with(|s| s.borrow_mut().tags.insert(layer, (motion, key)));
+        state(ui.ctx(), |s| s.tags.insert(layer, (motion, key)));
     }
 }
 
@@ -523,15 +530,14 @@ pub fn keep(ui: &egui::Ui, from: ShapeIdx) {
     }
     let (layer, pass) = (ui.layer_id(), ui.ctx().cumulative_pass_nr());
     let shapes: Vec<ClippedShape> = ui.ctx().graphics_mut(|g| g.entry(layer).all_entries().skip(from.0).cloned().collect());
-    STATE.with(|s| s.borrow_mut().kept = (shapes.len() <= MAX_KEPT).then_some((layer, shapes, pass)));
+    state(ui.ctx(), |s| s.kept = (shapes.len() <= MAX_KEPT).then_some((layer, shapes, pass)));
 }
 
 /// What [`keep`] last saw, if it was still on screen, fades out over whatever
 /// is painted there now.
 pub fn release(ctx: &egui::Context) {
     let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
+    state(ctx, |s| {
         let Some((layer, shapes, _)) = s.kept.take().filter(|k| enabled() && pass <= k.2 + 1) else { return };
         let run = Run::Timed { secs_in: 0.2, secs_out: 0.2, curve_in: EASE_OUT, curve_out: EASE_OUT };
         let spec = Spec { run, scale: 1.0, slide: Vec2::ZERO, fade_in: true, shrink_out: false };
@@ -540,11 +546,10 @@ pub fn release(ctx: &egui::Context) {
     ctx.request_repaint();
 }
 
-/// Run once per frame, after everything is drawn.
+/// Run once per frame in each window, after everything in it is drawn.
 pub fn end_frame(ctx: &egui::Context) {
     if !enabled() {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
+        state(ctx, |s| {
             if !s.open.is_empty() || !s.ghosts.is_empty() || !s.tags.is_empty() {
                 *s = State::default();
             }
@@ -565,9 +570,7 @@ pub fn end_frame(ctx: &egui::Context) {
     });
     // A backdrop is up: a centred card over it is a modal.
     let dimmed = floating.iter().any(|(_, r)| r.is_some_and(|r| covers(r, screen)));
-    let moving = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let s = &mut *s;
+    let moving = state(ctx, |s| {
         if floating.is_empty() && s.open.is_empty() && s.ghosts.is_empty() {
             s.tags.clear();
             return false;
@@ -620,7 +623,8 @@ pub fn end_frame(ctx: &egui::Context) {
             // wherever they had got to.
             let gone: Vec<LayerId> = s.open.iter().filter(|(_, o)| o.pass != pass).map(|(l, _)| *l).collect();
             for layer in gone {
-                if let Some(o) = s.open.remove(&layer).filter(|o| !o.last.is_empty()) {
+                // (Not one from before the window was last closed or minimised.)
+                if let Some(o) = s.open.remove(&layer).filter(|o| !o.last.is_empty() && pass <= o.pass + 1) {
                     let (x, v, _) = o.spec.sample(true, o.from, (now - o.since) as f32);
                     s.ghosts.push(Ghost { layer, spec: o.spec, rect: o.rect, since: now, from: (x, v), shapes: o.last });
                 }
@@ -779,6 +783,96 @@ mod tests {
         let (back, _, _) = spec.sample(true, (x, v), 0.0);
         assert!((back - x).abs() < 1e-5);
         assert!(spec.sample(true, (x, v), LONGEST).2);
+    }
+
+    /// One frame of the main window, with a second window drawn inside it
+    /// first, as the popped-out voice chat is.
+    fn two_windows(ctx: &egui::Context, time: f64, mut second: Option<&mut dyn FnMut(&egui::Context)>, mut main: impl FnMut(&egui::Context)) {
+        let input = move |id| egui::RawInput {
+            viewport_id: id,
+            viewports: [(id, Default::default())].into_iter().collect(),
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            time: Some(time),
+            ..Default::default()
+        };
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(move |ctx, mut window| {
+            let _ = ctx.run(input(window.ids.this), |ctx| (window.viewport_ui_cb)(ctx));
+        });
+        let _ = ctx.run(input(egui::ViewportId::ROOT), |ctx| {
+            if let Some(second) = second.as_deref_mut() {
+                ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("second"), Default::default(), |ctx, _| {
+                    assert_ne!(ctx.viewport_id(), egui::ViewportId::ROOT);
+                    second(ctx);
+                });
+            }
+            main(ctx);
+        });
+    }
+
+    #[test]
+    fn motion_carries_over_to_a_second_window_and_back() {
+        let ctx = egui::Context::default();
+        let (tile, seen) = (egui::Id::new("tile"), egui::Id::new("seen"));
+        let to = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(50.0, 50.0));
+        // How many frames ago the tile was drawn, and how far it has arrived.
+        let mut log = Vec::new();
+        let mut frame = |i: u32, second: bool| {
+            let mut draw = |ctx: &egui::Context| {
+                let age = drawn(ctx, tile).map(|(_, age)| age);
+                moved(ctx, tile, to, None);
+                log.push((age, appear(ctx, seen, 0.2, EASE_OUT, true)));
+            };
+            let time = f64::from(i) * 0.1;
+            if second {
+                two_windows(&ctx, time, Some(&mut draw), |_| {});
+            } else {
+                two_windows(&ctx, time, None, draw);
+            }
+        };
+        // Popped out after a while (its own pass count starts at 0), then back.
+        for i in 0..10 {
+            frame(i, (5..8).contains(&i));
+        }
+        assert_eq!(log[0], (None, 0.0));
+        assert!(log[1..].iter().all(|(age, _)| *age == Some(1)), "{log:?}");
+        assert!(log[3..].iter().all(|(_, arrived)| *arrived == 1.0), "{log:?}");
+    }
+
+    #[test]
+    fn each_window_eases_its_own_popups() {
+        let ctx = egui::Context::default();
+        let popup = |name: &'static str| {
+            move |ctx: &egui::Context, open: bool| {
+                if open {
+                    egui::Area::new(egui::Id::new(name)).order(Order::Foreground).fixed_pos(egui::pos2(20.0, 20.0)).show(ctx, |ui| ui.label("menu"));
+                }
+                end_frame(ctx);
+            }
+        };
+        let (mine, theirs) = (popup("main_menu"), popup("second_menu"));
+        let second = egui::ViewportId::from_hash_of("second");
+        // (Open, on their way out) in the main window and the second one.
+        let counts = || {
+            STATE.with(|s| {
+                let s = s.borrow();
+                [egui::ViewportId::ROOT, second].map(|id| s.get(&id).map_or((0, 0), |s| (s.open.len(), s.ghosts.len())))
+            })
+        };
+        let run = |i: u32, theirs_open: bool| two_windows(&ctx, f64::from(i) * 0.01, Some(&mut |ctx: &egui::Context| theirs(ctx, theirs_open)), |ctx| mine(ctx, true));
+        for i in 0..5 {
+            run(i, true);
+        }
+        assert_eq!(counts(), [(1, 0), (1, 0)]);
+        run(5, false);
+        assert_eq!(counts(), [(1, 0), (0, 1)]);
+        // Closed with a menu open: it doesn't fade out when the window is back.
+        run(6, true);
+        for i in 7..9 {
+            two_windows(&ctx, f64::from(i) * 0.01, None, |ctx| mine(ctx, true));
+        }
+        run(9, false);
+        assert_eq!(counts(), [(1, 0), (0, 0)]);
     }
 
     #[test]

@@ -3597,7 +3597,7 @@
   "This is the beginning of your direct message history with {name}.": "Itt kezdődnek a közvetlen üzeneteid {name} felhasználóval.",
   "This is the channel that we send system event messages to.": "Erre a csatornára küldi a rendszer az eseményekhez kapcsolódó üzeneteket.",
   "This is the start of the #{name} channel.": "Elindult a(z) #{name} csatorna.",
-  "This is what others in the call will see.": "Ezt látják mások a hívásban.",
+  "Others in the call see this unmirrored.": "A hívásban mások tükrözés nélkül látják.",
   "This is your brand new, shiny server.": "Ez a vadonatúj, ragyogó szervered.",
   "This kind of channel isn't supported in RustCord yet.": "Ez a csatornatípus a RustCordban még nem támogatott.",
   "This link is taking you to the following website": "Ez a hivatkozás a következő webhelyre irányít téged",

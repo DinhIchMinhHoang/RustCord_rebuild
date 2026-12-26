@@ -12,6 +12,20 @@ use std::sync::Arc;
 /// The camera glyph (Segoe icons' "Video").
 pub const CAMERA: &str = "\u{E714}";
 
+/// Flip a picture left to right, row by row.
+fn mirror(img: &mut egui::ColorImage) {
+    let width = img.size[0].max(1);
+    img.pixels.chunks_exact_mut(width).for_each(<[Color32]>::reverse);
+}
+
+/// Your own camera is shown mirrored, as in Discord; what is sent is not.
+fn upload_mirrored(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
+    if let Some(mut img) = crate::golive::frame_image(f) {
+        mirror(&mut img);
+        crate::golive::set_texture(ctx, slot, name, img);
+    }
+}
+
 #[derive(Default)]
 pub struct CameraState {
     /// The camera being sent to the call.
@@ -147,7 +161,7 @@ impl RustCord {
         let camera = self.camera.on.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.seq) {
             self.camera.seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.texture, "camera-self", &f);
+            upload_mirrored(ctx, &mut self.camera.texture, "camera-self", &f);
         }
         self.camera.texture.clone()
     }
@@ -225,7 +239,7 @@ impl RustCord {
         let camera = self.camera.test.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
             self.camera.test_seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
+            upload_mirrored(ctx, &mut self.camera.test_texture, "camera-test", &f);
         }
         self.camera.test_texture.clone()
     }
@@ -269,7 +283,7 @@ impl RustCord {
                 ui.set_width(440.0);
                 ui.label(RichText::new(crate::i18n::tr("Camera Preview")).font(crate::style::medium(20.0)).color(t.header_primary));
                 ui.add_space(4.0);
-                ui.label(RichText::new(crate::i18n::tr("This is what others in the call will see.")).size(14.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Others in the call see this unmirrored.")).size(14.0).color(t.text_muted));
                 ui.add_space(16.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(440.0, 247.5), Sense::hover());
                 ui.painter().rect_filled(rect, 8.0, Color32::BLACK);
@@ -339,7 +353,7 @@ impl RustCord {
     }
 
     /// The focused camera, or your own stream, big, above a strip of the call's
-    /// tiles (like a watched stream's stage). Double-click for full screen,
+    /// tiles (like a watched stream's stage). Click to go back to the grid,
     /// right-click for their menu. Someone focused without a picture (camera
     /// off, or never on) gets their tile there instead. Returns the rect left
     /// for the tiles: all of `area` with nothing focused.
@@ -360,6 +374,9 @@ impl RustCord {
             if own {
                 // Live, but no picture yet: the stage stays, black.
                 ui.painter().rect_filled(stage, 12.0, Color32::BLACK);
+                if ui.interact(stage, egui::Id::new("camera_stage"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.golive_ui.own_stage = false;
+                }
                 return strip_rect;
             }
             if self.person_stage(ui, stage, user) {
@@ -370,26 +387,29 @@ impl RustCord {
             return area;
         };
         let stage = crate::ui::call::place_tile(&ctx, user, own, true, stage);
-        let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
+        let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let p = ui.painter_at(stage);
         p.rect_filled(stage, 12.0, Color32::BLACK);
         let video = crate::golive::fit(stage, tex.size_vec2().x, tex.size_vec2().y);
         egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
         // Whose camera it is, bottom-left.
-        let gid = self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
+        // (The popped-out call shows whichever channel is selected behind it.)
+        let channel = self.voice.as_ref().map(|v| v.channel).or(self.current_channel);
+        let gid = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         let name = self
             .store
-            .nick_in(gid, self.current_channel, user)
+            .nick_in(gid, channel, user)
             .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
         p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
         p.galley(egui::pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
-        if resp.double_clicked() {
-            self.toggle_camera_fullscreen();
+        if resp.clicked() {
+            self.camera.focused = None;
+            self.golive_ui.own_stage = false;
         }
-        if let (true, Some(channel)) = (resp.secondary_clicked(), self.current_channel) {
+        if let (true, Some(channel)) = (resp.secondary_clicked(), channel) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
@@ -427,5 +447,18 @@ impl RustCord {
             self.camera.fullscreen = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirroring_reverses_each_row_and_keeps_row_order() {
+        let [a, b, c, d] = [1, 2, 3, 4].map(Color32::from_gray);
+        let mut img = egui::ColorImage { size: [2, 2], pixels: vec![a, b, c, d] };
+        mirror(&mut img);
+        assert_eq!(img.pixels, [b, a, d, c]);
     }
 }

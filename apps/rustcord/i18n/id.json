@@ -3457,7 +3457,7 @@
   "This is the beginning of your direct message history with {name}.": "Ini awal riwayat pesan langsungmu dengan {name}.",
   "This is the channel that we send system event messages to.": "Ini saluran tujuan pengiriman pesan peristiwa sistem.",
   "This is the start of the #{name} channel.": "Ini awal saluran #{name}.",
-  "This is what others in the call will see.": "Ini yang akan dilihat orang lain di panggilan.",
+  "Others in the call see this unmirrored.": "Orang lain di panggilan melihatnya tanpa dicerminkan.",
   "This is your brand new, shiny server.": "Ini servermu yang benar-benar baru dan kinclong.",
   "This kind of channel isn't supported in RustCord yet.": "Jenis saluran ini belum didukung di RustCord.",
   "This link is taking you to the following website": "Tautan ini membawamu ke situs web berikut",

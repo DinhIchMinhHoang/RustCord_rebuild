@@ -3592,7 +3592,7 @@
   "This is the beginning of your direct message history with {name}.": "Αυτή είναι η αρχή του ιστορικού άμεσων μηνυμάτων σου με τον χρήστη {name}.",
   "This is the channel that we send system event messages to.": "Αυτό είναι το κανάλι στο οποίο στέλνουμε τα μηνύματα συμβάντων του συστήματος.",
   "This is the start of the #{name} channel.": "Έτσι ξεκινά το κανάλι #{name}.",
-  "This is what others in the call will see.": "Αυτό θα βλέπουν οι άλλοι στην κλήση.",
+  "Others in the call see this unmirrored.": "Οι άλλοι στην κλήση το βλέπουν χωρίς αντικατοπτρισμό.",
   "This is your brand new, shiny server.": "Αυτός είναι ο ολοκαίνουργιος, λαμπερός διακομιστής σου.",
   "This kind of channel isn't supported in RustCord yet.": "Αυτό το είδος καναλιού δεν υποστηρίζεται ακόμη στο RustCord.",
   "This link is taking you to the following website": "Αυτός ο σύνδεσμος σε μεταφέρει στον ακόλουθο ιστότοπο",

@@ -3593,7 +3593,7 @@
   "This is the beginning of your direct message history with {name}.": "Toto je začátek historie přímých zpráv s uživatelem {name}.",
   "This is the channel that we send system event messages to.": "Toto je kanál, do kterého posíláme zprávy o systémových událostech.",
   "This is the start of the #{name} channel.": "Tady je začátek kanálu #{name}.",
-  "This is what others in the call will see.": "Tohle uvidí ostatní v hovoru.",
+  "Others in the call see this unmirrored.": "Ostatní v hovoru to vidí nezrcadlené.",
   "This is your brand new, shiny server.": "Tohle je tvůj úplně nový, zářivý server.",
   "This kind of channel isn't supported in RustCord yet.": "Tento druh kanálu zatím RustCord nepodporuje.",
   "This link is taking you to the following website": "Tento odkaz tě zavede na následující webovou stránku",

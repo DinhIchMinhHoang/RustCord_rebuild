@@ -208,7 +208,7 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
 /// A drag on a row begins only once the pointer, held down on it, has moved
 /// a few pixels: a plain click still selects the channel. (The row must
 /// sense drags: egui drops a click-only press once it moves that far.)
-fn drag_began(ui: &Ui, resp: &Response) -> bool {
+pub(super) fn drag_began(ui: &Ui, resp: &Response) -> bool {
     resp.dragged()
         && ui.input(|i| match (i.pointer.press_origin(), i.pointer.interact_pos()) {
             (Some(a), Some(b)) => a.distance(b) > 6.0,
@@ -223,7 +223,7 @@ fn new_folder_id() -> u64 {
 }
 
 /// A drag near the top or bottom of a list scrolls it.
-fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
+pub(super) fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
     let clip = ui.clip_rect();
     let (top_edge, bottom_edge) = (clip.top() + 40.0, clip.bottom() - 30.0);
     if pos.y < top_edge {

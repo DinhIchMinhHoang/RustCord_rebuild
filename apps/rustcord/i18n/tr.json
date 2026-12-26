@@ -3592,7 +3592,7 @@
   "This is the beginning of your direct message history with {name}.": "Bu {name} kullanıcısıyla olan direkt mesaj geçmişinin başlangıcıdır.",
   "This is the channel that we send system event messages to.": "Sistem etkinlik mesajlarını bu kanala gönderiyoruz.",
   "This is the start of the #{name} channel.": "Bu, #{name} kanalının doğuşu.",
-  "This is what others in the call will see.": "Aramadaki diğerleri bunu görecek.",
+  "Others in the call see this unmirrored.": "Aramadaki diğerleri bunu aynalanmamış olarak görür.",
   "This is your brand new, shiny server.": "Bu senin yepyeni, pırıl pırıl sunucun.",
   "This kind of channel isn't supported in RustCord yet.": "Bu tür kanal RustCord'da henüz desteklenmiyor.",
   "This link is taking you to the following website": "Bu bağlantı, seni şu internet sitesine yönlendiriyor",

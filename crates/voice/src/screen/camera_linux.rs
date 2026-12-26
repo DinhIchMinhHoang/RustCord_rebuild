@@ -70,10 +70,11 @@ pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
         .collect())
 }
 
-/// The picture size `id` will deliver for a wanted size (see [`best_format`]).
-pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
-    let Format { width, height, .. } = find(id, want)?.format;
-    Ok((width.unsigned_abs(), height.unsigned_abs()))
+/// The picture size and pictures a second (0: the camera doesn't say) `id` will deliver
+/// for a wanted size (see [`best_format`]).
+pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<((u32, u32), f64), &'static str> {
+    let Format { width, height, rate, .. } = find(id, want)?.format;
+    Ok(((width.unsigned_abs(), height.unsigned_abs()), per_second(rate)))
 }
 
 pub(super) fn find(id: u64, want: (u32, u32)) -> Result<Found, &'static str> {
@@ -135,6 +136,8 @@ fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32)) -> Optio
         i32::try_from(want_width).ok()?,
         i32::try_from(want_height).ok()?,
     );
+    // A 1080p picture is asked for at 60 a second, smaller ones at 30.
+    let target = if want.1 >= 1080 { 60 } else { 30 };
     let mut formats = Vec::new();
     for (structure, features) in caps.iter_with_features() {
         let jpeg = match structure.name().as_str() {
@@ -153,7 +156,7 @@ fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32)) -> Optio
         let rate = structure
             .value("framerate")
             .ok()
-            .and_then(best_rate)
+            .and_then(|value| best_rate(value, target))
             .unwrap_or(gst::Fraction::new(0, 1));
         for width in lengths(widths, want.0) {
             for height in lengths(heights, want.1) {
@@ -173,7 +176,10 @@ fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32)) -> Optio
     formats
         .iter()
         .filter(|format| format.width <= want.0 && format.height <= want.1)
-        .max_by_key(|format| (smooth(format), area(format), !format.jpeg))
+        .max_by_key(|format| {
+            let full = per_second(format.rate) >= f64::from(target - 1);
+            (smooth(format), area(format), full, !format.jpeg)
+        })
         .or_else(|| {
             formats
                 .iter()
@@ -197,17 +203,17 @@ fn lengths(value: &gst::glib::SendValue, want: i32) -> Vec<i32> {
     }
 }
 
-/// The slowest rate that still makes 30 pictures a second, else the fastest one.
-fn best_rate(value: &gst::glib::SendValue) -> Option<gst::Fraction> {
-    /// 29.97 counts as 30.
-    const FULL: f64 = 29.0;
+/// The slowest rate that still makes `target` pictures a second, else the fastest one.
+fn best_rate(value: &gst::glib::SendValue, target: i32) -> Option<gst::Fraction> {
+    // 29.97 counts as 30.
+    let enough = f64::from(target - 1);
     if let Ok(rate) = value.get::<gst::Fraction>() {
         Some(rate)
     } else if let Ok(range) = value.get::<gst::FractionRange>() {
-        Some(gst::Fraction::new(30, 1).clamp(range.min(), range.max()))
+        Some(gst::Fraction::new(target, 1).clamp(range.min(), range.max()))
     } else if let Ok(list) = value.get::<gst::List>() {
-        list.iter().filter_map(best_rate).reduce(|best, rate| {
-            let full = |rate| per_second(rate) >= FULL;
+        list.iter().filter_map(|value| best_rate(value, target)).reduce(|best, rate| {
+            let full = |rate| per_second(rate) >= enough;
             match (full(best), full(rate)) {
                 (true, true) => best.min(rate),
                 (true, false) => best,

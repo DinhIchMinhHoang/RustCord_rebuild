@@ -3578,7 +3578,7 @@
   "This is the beginning of your direct message history with {name}.": "Das ist der Anfang deines Direktnachrichtenverlaufs mit {name}.",
   "This is the channel that we send system event messages to.": "Dies ist der Kanal, an den wir Systembenachrichtigungen senden.",
   "This is the start of the #{name} channel.": "Das ist der Beginn des Kanals #{name}.",
-  "This is what others in the call will see.": "So sehen dich die anderen im Anruf.",
+  "Others in the call see this unmirrored.": "Andere im Anruf sehen dich nicht gespiegelt.",
   "This is your brand new, shiny server.": "Das ist dein brandneuer, glänzender Server.",
   "This kind of channel isn't supported in RustCord yet.": "Diese Art von Kanal wird in RustCord noch nicht unterstützt.",
   "This link is taking you to the following website": "Über diesen Link gelangst du auf die folgende Website",

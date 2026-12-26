@@ -3604,7 +3604,7 @@
   "This is the beginning of your direct message history with {name}.": "{name} 님과 나눈 다이렉트 메시지의 첫 부분이에요.",
   "This is the channel that we send system event messages to.": "시스템 이벤트 메시지를 전송하는 채널이에요.",
   "This is the start of the #{name} channel.": "#{name} 채널의 시작이에요.",
-  "This is what others in the call will see.": "통화 중인 다른 사람에게 보이는 모습이에요.",
+  "Others in the call see this unmirrored.": "통화 중인 다른 사람에게는 좌우 반전 없이 보여요.",
   "This is your brand new, shiny server.": "이곳은 새롭고 반짝이는 내 서버예요.",
   "This kind of channel isn't supported in RustCord yet.": "이 종류의 채널은 RustCord에서 아직 지원되지 않아요.",
   "This link is taking you to the following website": "이 링크는 다음 웹사이트로 연결됩니다",

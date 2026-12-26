@@ -559,10 +559,14 @@ impl RustCord {
                 } else if self.showing_call_view() {
                     let from = motion::mark(ui);
                     let in_it = self.voice.as_ref().is_some_and(|v| self.current_channel == Some(v.channel));
-                    self.call_view_ui(ui);
-                    // (Not on the frame you left: that one must not be kept.)
-                    if in_it && self.voice.is_some() {
-                        motion::keep(ui, from);
+                    if let Some(channel) = self.current_channel.filter(|_| self.golive_ui.popout && in_it) {
+                        self.popout_chat_ui(ui, channel);
+                    } else if let Some(channel) = self.current_channel {
+                        self.call_view_ui(ui, channel, false);
+                        // (Not on the frame you left: that one must not be kept.)
+                        if in_it && self.voice.is_some() {
+                            motion::keep(ui, from);
+                        }
                     }
                 } else {
                     self.chat_ui(ui)
@@ -601,8 +605,14 @@ impl RustCord {
             self.floating_user_panel(ctx, panel_right);
         }
         self.applications_ui(ctx);
-        self.voice_menu_ui(ctx);
-        self.soundboard_ui(ctx);
+        if !(self.golive_ui.popout && self.golive_ui.popout_owns_overlays) {
+            self.call_overlays_ui(ctx);
+        }
+        // Full screen belongs to the call's window, whoever owns the dialogs.
+        if !self.golive_ui.popout {
+            self.watching_fullscreen_ui(ctx);
+            self.camera_fullscreen_ui(ctx);
+        }
         self.pins_popout(ctx);
         self.result_menu_ui(ctx);
         self.stranger_confirm_ui(ctx);
@@ -612,7 +622,6 @@ impl RustCord {
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
         self.voice_status_ui(ctx);
-        self.hide_own_video_alert_ui(ctx);
         self.group_invite_ui(ctx);
         self.leave_group_ui(ctx);
         self.bot_modal_ui(ctx);
@@ -622,12 +631,9 @@ impl RustCord {
         self.saved_limit_ui(ctx);
         self.favorites_menu_ui(ctx);
         self.favorites_dialogs_ui(ctx);
-        self.stage_dialogs_ui(ctx);
         self.gate_dialogs_ui(ctx);
         self.tts_pump(ctx);
         self.permission_sync_ui(ctx);
-        self.context_menu_ui(ctx);
-        self.moderation_ui(ctx);
         self.guild_dialog_ui(ctx);
         self.profile_save_answers();
         self.dm_menu_ui(ctx);
@@ -644,15 +650,9 @@ impl RustCord {
         self.emoji_picker_ui(ctx);
         self.picker_favorites_menu_ui(ctx);
         self.forward_ui(ctx);
-        self.profile_ui(ctx);
-        self.full_profile_ui(ctx);
-        self.profile_more_ui(ctx);
         self.recent_activity_menu_ui(ctx);
         self.remove_friend_ui(ctx);
-        self.share_picker_ui(ctx);
         self.stream_card_ui(ctx);
-        self.watching_fullscreen_ui(ctx);
-        self.camera_fullscreen_ui(ctx);
         self.server_settings_ui(ctx);
         self.quest_video_ui(ctx);
         self.account_menu_ui(ctx);
@@ -672,10 +672,25 @@ impl RustCord {
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
-        self.camera_confirm_ui(ctx);
         self.video_fullscreen_ui(ctx);
         self.drop_overlay(ctx);
         self.handle_dropped_files(ctx);
+    }
+
+    /// The call's menus and dialogs. Drawn in exactly one window
+    /// per frame: the main one, or the popped-out voice chat.
+    pub(crate) fn call_overlays_ui(&mut self, ctx: &egui::Context) {
+        self.voice_menu_ui(ctx);
+        self.soundboard_ui(ctx);
+        self.context_menu_ui(ctx);
+        self.moderation_ui(ctx);
+        self.hide_own_video_alert_ui(ctx);
+        self.stage_dialogs_ui(ctx);
+        self.profile_ui(ctx);
+        self.full_profile_ui(ctx);
+        self.profile_more_ui(ctx);
+        self.share_picker_ui(ctx);
+        self.camera_confirm_ui(ctx);
     }
 
     /// The refreshed user panel: a card floating over the bottom of the server

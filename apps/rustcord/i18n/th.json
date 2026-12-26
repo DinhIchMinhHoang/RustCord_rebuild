@@ -3600,7 +3600,7 @@
   "This is the beginning of your direct message history with {name}.": "นี่คือการเริ่มต้นของประวัติการสนทนากับ {name}",
   "This is the channel that we send system event messages to.": "นี่คือช่องที่เราส่งข้อความกิจกรรมระบบ",
   "This is the start of the #{name} channel.": "นี่คือจุดเริ่มต้นของช่อง #{name}",
-  "This is what others in the call will see.": "นี่คือสิ่งที่คนอื่นในสายจะเห็น",
+  "Others in the call see this unmirrored.": "คนอื่นในสายจะเห็นภาพนี้แบบไม่กลับด้าน",
   "This is your brand new, shiny server.": "นี่คือเซิร์ฟเวอร์ใหม่เอี่ยมของคุณ",
   "This kind of channel isn't supported in RustCord yet.": "ช่องประเภทนี้ยังไม่รองรับใน RustCord",
   "This link is taking you to the following website": "ลิงก์นี้จะพาคุณไปยังเว็บไซต์ต่อไปนี้",

@@ -3606,7 +3606,7 @@
   "This is the beginning of your direct message history with {name}.": "Это начало истории ваших личных сообщений с {name}.",
   "This is the channel that we send system event messages to.": "На этом канале мы публикуем системные сообщения о событиях.",
   "This is the start of the #{name} channel.": "Это начало канала #{name}.",
-  "This is what others in the call will see.": "Это увидят остальные участники звонка.",
+  "Others in the call see this unmirrored.": "Остальные участники звонка видят это без зеркального отражения.",
   "This is your brand new, shiny server.": "Это ваш совершенно новый сервер.",
   "This kind of channel isn't supported in RustCord yet.": "Этот тип канала пока не поддерживается в RustCord.",
   "This link is taking you to the following website": "Эта ссылка приведёт вас на следующий сайт",
