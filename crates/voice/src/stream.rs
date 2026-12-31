@@ -1147,11 +1147,12 @@ pub(crate) async fn run_stream(
                                     json_send(&mut ws, json!({"op":23,"d":{"transition_id":id}})).await?;
                                 }
                             }
-                            22 => dave.execute(transition(data)?)?,
+                            22 => dave.execute_announced(transition(data)?)?,
                             24 => {
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Unsupported stream DAVE version");
                                 }
+                                log::info!("voice DAVE: op 24, epoch {}, pending {:?}/{:?}", number(data, "epoch")?, dave.pending, dave.pending_protocol);
                                 if number(data, "epoch")? == 1 {
                                     announced = false;
                                     awaiting_keyframe = true;

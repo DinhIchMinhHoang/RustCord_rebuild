@@ -488,6 +488,7 @@ impl Dave {
                 announced.push(*user);
             }
         }
+        log::info!("voice DAVE: op 11, {} participants", announced.len());
         let changed = next != self.participants || announced != self.announced;
         if changed {
             self.participants = next;
@@ -508,6 +509,7 @@ impl Dave {
             self.participants.retain(|id| *id != user);
         }
         self.announced.retain(|id| *id != user);
+        log::info!("voice DAVE: op 13, {} participants", self.announced.len());
         let changed = before != self.participants.len() + self.announced.len();
         if changed {
             self.ready = false;
@@ -542,6 +544,7 @@ impl Dave {
     }
     pub fn reset(&mut self) -> Result<(), &'static str> {
         self.resets += 1;
+        log::info!("voice DAVE: invalid commit/welcome, reset {}", self.resets);
         if self.resets > 3 {
             return Err("DAVE recovery limit reached; rejoin the call");
         }
@@ -661,6 +664,7 @@ impl Dave {
         self.waiting = false;
         self.transition_budget()?;
         let transition = u16::from_be_bytes([payload[0], payload[1]]);
+        self.log_transition(opcode, transition);
         if opcode == 29 {
             if self
                 .session
@@ -734,7 +738,31 @@ impl Dave {
     /// Unverified: Discord can prepare protocol version 1 before the MLS group exists.
     /// Only version 1 is accepted, so a protocol transition never changes the media keys.
     pub fn prepare_protocol(&mut self, id: u16) {
+        self.log_transition(21, id);
         self.pending_protocol = Some(id);
+    }
+    /// Transition ids and the MLS epoch only: never members, keys or payloads.
+    pub fn log_transition(&self, opcode: u8, id: u16) {
+        log::info!(
+            "voice DAVE: op {opcode}, transition {id}, pending {:?}/{:?}, epoch {:?}",
+            self.pending,
+            self.pending_protocol,
+            self.session.epoch().map(|epoch| epoch.as_u64()),
+        );
+    }
+    /// Opcode 22. Members joining or leaving close together replace a prepared transition
+    /// before Discord executes it; that stale execute is ignored and changes nothing.
+    pub fn execute_announced(&mut self, id: u16) -> Result<(), &'static str> {
+        self.log_transition(22, id);
+        if self.pending != Some(id) && self.pending_protocol != Some(id) {
+            log::warn!(
+                "voice DAVE: ignoring execute for transition {id}, pending {:?}/{:?}",
+                self.pending,
+                self.pending_protocol,
+            );
+            return Ok(());
+        }
+        self.execute(id)
     }
     pub fn execute(&mut self, id: u16) -> Result<(), &'static str> {
         let is_protocol = self.pending_protocol == Some(id);
@@ -1155,6 +1183,27 @@ mod tests {
         alice.enter_sole_member_waiting().unwrap();
         assert!(alice.waiting);
         assert!(!alice.ready);
+    }
+    #[test]
+    fn superseded_transition_execute_is_ignored() {
+        let server = crate::test_mls::Delivery::new();
+        let mut alice = Dave::new(1, None, 3).unwrap();
+        let bob = &mut Dave::new(2, None, 3).unwrap();
+        let carol = &mut Dave::new(4, None, 3).unwrap();
+        alice.session.set_external_sender(&server.external).unwrap();
+        alice.connect(&[2, 4]).unwrap();
+        for (id, joiner) in [(5u8, bob), (6, carol)] {
+            joiner.session.set_external_sender(&server.external).unwrap();
+            let (commit, _) = server.add(&mut alice, &joiner.key_package().unwrap());
+            alice
+                .group_changed(29, &[&[0, id], commit.as_slice()].concat())
+                .unwrap();
+        }
+        alice.execute_announced(5).unwrap();
+        assert!(!alice.ready);
+        assert_eq!(alice.pending, Some(6));
+        alice.execute_announced(6).unwrap();
+        assert!(alice.ready && !alice.transitioning());
     }
     #[test]
     fn silence_frames_pass_through_dave_unencrypted() {

@@ -886,6 +886,14 @@ impl RustCord {
     }
 }
 
+/// Keeps this popup directly above `host` (a layer of the same order that
+/// raises itself every frame). egui puts a popup on top only the first time
+/// it's shown: opened again, it would come back under `host`, out of sight.
+pub(crate) fn keep_over(ui: &Ui, host: &str) {
+    let layer = ui.layer_id();
+    ui.ctx().set_sublayer(egui::LayerId::new(layer.order, egui::Id::new(host)), layer);
+}
+
 /// Lays `add` out `dx` points right of where `ui` would put it, cut off at
 /// `ui`'s edge: a side panel sliding in. (Always in a child, so the panel's
 /// widgets keep their ids when the slide ends.)
@@ -3534,5 +3542,34 @@ mod tabular_tests {
             assert_eq!(w("11:11"), w("00:00"));
             assert_eq!(w("1:11 elapsed"), w("0:00 elapsed"));
         });
+    }
+}
+
+#[cfg(test)]
+mod keep_over_tests {
+    use eframe::egui::{self, pos2, vec2, Id, LayerId, Order};
+
+    #[test]
+    fn a_reopened_popup_is_still_above_its_host() {
+        let ctx = egui::Context::default();
+        let area = |name: &str| egui::Area::new(Id::new(name)).order(Order::Foreground).fixed_pos(pos2(10.0, 10.0));
+        let frame = |open: bool| {
+            let _ = ctx.run(Default::default(), |ctx| {
+                area("host").show(ctx, |ui| {
+                    ui.ctx().move_to_top(ui.layer_id());
+                    ui.allocate_space(vec2(100.0, 100.0));
+                });
+                if open {
+                    area("popup").show(ctx, |ui| {
+                        super::keep_over(ui, "host");
+                        ui.allocate_space(vec2(50.0, 50.0));
+                    });
+                }
+            });
+        };
+        for open in [true, true, false, false, true, true] {
+            frame(open);
+        }
+        assert_eq!(ctx.memory(|m| m.layer_id_at(pos2(20.0, 20.0))), Some(LayerId::new(Order::Foreground, Id::new("popup"))));
     }
 }

@@ -14,7 +14,7 @@
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = 'Stop'
 $repo = 'DinhIchMinhHoang/RustCord_rebuild'
-if (-not $env:RUSTCORD_UPDATE_KEY) { $env:RUSTCORD_UPDATE_KEY = 'D:\00_Workspace\_keys\rustcord-update-key' }
+if (-not $env:RUSTCORD_UPDATE_KEY) { $env:RUSTCORD_UPDATE_KEY = 'D:\02_Data_Vault\Keys\rustcord-update-key' }
 $tag = "v$Version"
 $sign = Join-Path $PSScriptRoot 'target\release\rustcord-sign.exe'
 if (-not (Test-Path $sign)) { throw "rustcord-sign isn't built: run build-installer.cmd first." }

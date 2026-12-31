@@ -1536,12 +1536,13 @@ pub(crate) async fn run(
                                 }
                             }
                             // DAVE Execute Transition
-                            22 => dave.execute(transition(data)?)?,
+                            22 => dave.execute_announced(transition(data)?)?,
                             // DAVE Prepare Epoch
                             24 => {
                                 if number(data, "protocol_version")? != 1 {
                                     return Err("Unsupported DAVE protocol version; call stopped");
                                 }
+                                log::info!("voice DAVE: op 24, epoch {}, pending {:?}/{:?}", number(data, "epoch")?, dave.pending, dave.pending_protocol);
                                 if number(data, "epoch")? == 1 {
                                     capture_reset = true;
                                     dave.reinitialize()?;

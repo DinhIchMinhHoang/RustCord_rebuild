@@ -1778,7 +1778,7 @@ impl RustCord {
                 .fixed_pos(pos2(gear.right(), gear.top() - 8.0))
                 .constrain(true)
                 .show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    crate::ui::keep_over(ui, "share_picker");
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         let modes = [PRESET_GAMING, PRESET_SCREENSHARE, PRESET_CUSTOM].map(|value| {
                             let q = preset_quality(value, premium, tier, custom);
@@ -1860,7 +1860,7 @@ impl RustCord {
                     (Align2::RIGHT_TOP, menu.left() - 4.0)
                 };
                 let shown = egui::Area::new(egui::Id::new("share_options_sub")).order(Order::Foreground).pivot(pivot).fixed_pos(pos2(x, top - 8.0)).constrain(true).show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    crate::ui::keep_over(ui, "share_picker");
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         ui.set_width(sub_width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;

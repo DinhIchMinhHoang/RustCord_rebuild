@@ -60,7 +60,7 @@ copy /y "dist\RustCordSetup-%VER%.exe" dist\RustCordSetup.exe >nul || exit /b 1
 
 rem The update key's signature, made where the key is (only the maintainer's PC).
 if exist "dist\RustCordSetup-%VER%.exe.sig" del "dist\RustCordSetup-%VER%.exe.sig"
-if not defined RUSTCORD_UPDATE_KEY set "RUSTCORD_UPDATE_KEY=D:\00_Workspace\_keys\rustcord-update-key"
+if not defined RUSTCORD_UPDATE_KEY set "RUSTCORD_UPDATE_KEY=D:\02_Data_Vault\Keys\rustcord-update-key"
 set "KEY=%RUSTCORD_UPDATE_KEY%"
 if exist "%KEY%" (
     target\release\rustcord-sign.exe sign "dist\RustCordSetup-%VER%.exe" %VER% || exit /b 1

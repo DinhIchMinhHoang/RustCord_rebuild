@@ -1482,6 +1482,7 @@ impl RustCord {
                 // The open select's list, over the dialog.
                 if let (Some(field), true) = (field, *history_open) {
                     let list = egui::Area::new(egui::Id::new("mod_ban_history")).order(Order::Tooltip).fixed_pos(field.left_bottom() + vec2(0.0, 4.0)).constrain(true).show(ctx, |ui| {
+                        super::keep_over(ui, "mod_dialog");
                         super::ctx_menu_frame(&t).show(ui, |ui| {
                             ui.set_width(field.width() - 16.0);
                             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1493,7 +1494,6 @@ impl RustCord {
                             }
                         });
                     });
-                    ctx.move_to_top(list.response.layer_id);
                     if ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !list.response.rect.contains(p) && !field.contains(p))) {
                         *history_open = false;
                     }
