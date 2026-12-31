@@ -93,11 +93,15 @@ struct Calls {
     /// it doesn't go out if it hasn't yet, and its answer goes nowhere, a
     /// sign-in's included. (Each holds a [`Slot`], so there are few.)
     active: HashMap<String, Arc<AtomicBool>>,
+    /// Discord refused a sign-in until the account's password is changed.
+    locked: bool,
+    /// The login came with "change your password first".
+    new_password: bool,
 }
 
 impl Default for Calls {
     fn default() -> Self {
-        Self { open: true, page: String::new(), active: HashMap::new() }
+        Self { open: true, page: String::new(), active: HashMap::new(), locked: false, new_password: false }
     }
 }
 
@@ -171,6 +175,7 @@ impl Answers {
     fn answered(&self, id: String, url: &str, slot: Slot, answer: Result<discord::http::PageAnswer, String>) {
         // (Read before the lock: an answer can be a few MB.)
         let login = answer.as_ref().ok().and_then(|a| a.login(url));
+        let locked = answer.as_ref().is_ok_and(|a| a.wants_new_password(url));
         let answer = answer.map(|a| if login.is_some() { a } else { a.for_page(url) });
         let reply = {
             let Ok(mut calls) = self.calls.lock() else { return };
@@ -179,6 +184,10 @@ impl Answers {
             // up on can't sign in, nor one an earlier load of it made.
             if !calls.finish(&id) {
                 return;
+            }
+            if locked {
+                log::info!("login page: Discord wants this account's password changed first");
+                calls.locked = true;
             }
             match (answer, login) {
                 (Ok(_), Some(login)) => {
@@ -189,6 +198,7 @@ impl Answers {
                     }
                     if !login.required_actions.is_empty() {
                         log::info!("login page: Discord's login answer lists required actions: {}", login.required_actions.join(", "));
+                        calls.new_password = login.required_actions.iter().any(|a| a.eq_ignore_ascii_case("update_password"));
                     }
                     log::info!("login page: signed in (login answer)");
                     let _ = self.tokens.try_send(login.token);
@@ -654,6 +664,17 @@ impl LoginView {
         }
         let _ = self.view.set_visible(false);
         let _ = self.view.load_url("about:blank");
+    }
+
+    /// Whether Discord has just refused a sign-in because it wants the
+    /// account's password changed (told once each time).
+    pub fn locked(&self) -> bool {
+        self.calls.lock().is_ok_and(|mut c| std::mem::take(&mut c.locked))
+    }
+
+    /// Whether the login came with "change your password first".
+    pub fn new_password(&self) -> bool {
+        self.calls.lock().is_ok_and(|c| c.new_password)
     }
 
     pub fn token(&self) -> Option<String> {

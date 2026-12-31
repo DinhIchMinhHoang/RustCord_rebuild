@@ -25,6 +25,8 @@ const PER_CHANNEL: usize = 50;
 const MAX_PER_CHANNEL: usize = 1000;
 /// The READY snapshot (zlib-compressed JSON, sealed). Bump when its shape changes.
 const READY_FILE: &str = "ready-v2.bin";
+/// The cookies Discord knows this device by (sealed), whoever is logged in.
+const DEVICE_FILE: &str = "device-v1.bin";
 /// Where channels' pages go (sealed JSON).
 const MESSAGES_DIR: &str = "msgs-v2";
 /// What earlier versions left at the top of the cache folder, removed at
@@ -176,6 +178,23 @@ pub fn load_messages(account: Id, channel: Id) -> Option<Vec<Message>> {
     let mut list: Vec<Message> = serde_json::from_slice(&bytes).ok()?;
     list.sort_by_key(|m| m.id);
     (!list.is_empty()).then_some(list)
+}
+
+/// Discord's cookies for this device go with its requests as in the last run,
+/// and are kept for the next one (see `discord::http::keep_cookies`). As in a
+/// browser they stay when an account logs out; uninstalling deletes them with
+/// the cache folder. Call before anything is asked of Discord.
+pub fn keep_device() {
+    let kept = device_path().and_then(|p| seal::open(&std::fs::read(p).ok()?)).and_then(|k| String::from_utf8(k).ok());
+    discord::http::keep_cookies(&kept.unwrap_or_default(), |cookies| {
+        if let (Some(path), Some(sealed)) = (device_path(), seal::seal(cookies.as_bytes())) {
+            write_atomically(&path, &sealed);
+        }
+    });
+}
+
+fn device_path() -> Option<PathBuf> {
+    crate::paths::cache_dir().map(|root| root.join(DEVICE_FILE))
 }
 
 /// Write then rename, so a half-written file is never read.

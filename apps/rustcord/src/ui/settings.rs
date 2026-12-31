@@ -543,7 +543,7 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
 
 /// Title and description with a dropdown on the right. Returns the option
 /// picked, when it changed.
-fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options: &[&str], current: usize) -> Option<usize> {
+pub(super) fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options: &[&str], current: usize) -> Option<usize> {
     let mut pick = None;
     side_row(ui, t, title, desc, false, 236.0, |ui| {
         let w = ui.available_width().min(196.0);
@@ -603,6 +603,14 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+
+/// No keybind is being recorded any more (a window of `checks.rs` takes the keys).
+pub(super) fn stop_recording_keybinds(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
+        d.remove::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING));
+    });
+}
 
 const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
 
@@ -3908,7 +3916,7 @@ impl RustCord {
         });
         ui.add_space(6.0);
         match self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
-            Some(e) => ui.label(RichText::new(e).size(13.0).color(t.danger)),
+            Some(e) => ui.label(RichText::new(crate::i18n::tr(e)).size(13.0).color(t.danger)),
             // (With automatic sensitivity, speech decides what is sent, not the level.)
             None if auto => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it.")).size(13.0).color(t.text_muted)),
             None => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),
@@ -4013,6 +4021,7 @@ impl RustCord {
             self.ptt_shortcut_row(ui, t);
         }
         ui.add_space(12.0);
+        self.speaking_ring_ui(ui, t);
 
         section(ui, t, 1, "Camera");
         self.camera_settings(ui, t);

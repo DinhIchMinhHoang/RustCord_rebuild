@@ -29,6 +29,7 @@ impl Audio {
         send: Sender<AudioChunk>,
         ready: Arc<AtomicBool>,
         audio_epoch: Arc<AtomicU64>,
+        no_sound: Arc<AtomicBool>,
     ) -> Result<Self, &'static str> {
         // The loopback has its own stop flag: a failed loopback ends only the shared audio.
         let own_stop = Arc::new(AtomicBool::new(false));
@@ -43,12 +44,13 @@ impl Audio {
         let thread = std::thread::Builder::new()
             .name("rustcord-stream-audio".into())
             .spawn(move || {
-                if let Err(error) = native::run(&input, started) {
+                if let Err(error) = native::run(&input, &no_sound, started) {
                     // A share that ends while capture is starting also ends here: only a
                     // failure is logged.
                     let ended = input.stop.load(Ordering::Acquire) || input.send.is_closed();
                     if input.failed.load(Ordering::Acquire) || !ended {
                         log::warn!("Go Live: system audio stopped ({error})");
+                        no_sound.store(true, Ordering::Relaxed);
                     }
                     native::abort(&input);
                 }
@@ -133,6 +135,9 @@ mod native {
 
     /// First Windows build whose process loopback can exclude a process tree.
     const EXCLUDE_MIN_BUILD: u32 = 20348;
+    /// Applications played for this long and nothing of it was heard: the person is told, while
+    /// capture keeps trying (on some Windows 10 PCs none ever starts).
+    const UNHEARD: Duration = Duration::from_secs(15);
     /// How long the one loopback that excludes RustCord may take to activate.
     const EXCLUDE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
     /// The mixer emits 10 ms of 48 kHz stereo per tick, like a WASAPI shared-mode period.
@@ -506,7 +511,11 @@ mod native {
 
     /// Captures system audio for the share until it stops, the way this Windows build
     /// supports. An error means capture failed.
-    pub(super) fn run(input: &Samples, started: SyncSender<()>) -> Result<()> {
+    pub(super) fn run(
+        input: &Samples,
+        no_sound: &Arc<AtomicBool>,
+        started: SyncSender<()>,
+    ) -> Result<()> {
         // This dedicated thread initializes and releases all COM objects in one MTA.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let build = build_number();
@@ -514,7 +523,7 @@ mod native {
             exclude_tree(input, started)
         } else {
             log::info!("Go Live: system audio captured per application (Windows build {build})");
-            per_application(input, started)
+            per_application(input, no_sound, started)
         };
         unsafe { CoUninitialize() };
         result
@@ -537,15 +546,20 @@ mod native {
     /// Mixes one include-mode loopback per application (Windows 10, before build 20348). There
     /// is no exclude probe first: on these builds it can stall for seconds and leave abandoned
     /// requests queued in the audio service.
-    pub(super) fn per_application(input: &Samples, started: SyncSender<()>) -> Result<()> {
+    pub(super) fn per_application(
+        input: &Samples,
+        no_sound: &Arc<AtomicBool>,
+        started: SyncSender<()>,
+    ) -> Result<()> {
         let lanes: Arc<Lanes> = Arc::new(Mutex::new(Vec::new()));
         let halt = Arc::new(AtomicBool::new(false));
         let (ready_send, ready) = sync_channel(1);
         let supervisor = {
             let (input, lanes, halt) = (input.clone(), lanes.clone(), halt.clone());
+            let no_sound = no_sound.clone();
             std::thread::Builder::new()
                 .name("rustcord-stream-audio-sessions".into())
-                .spawn(move || supervise_thread(&input, &lanes, &halt, ready_send))
+                .spawn(move || supervise_thread(&input, &no_sound, &lanes, &halt, ready_send))
                 .map_err(|error| spawn_failure(&error))?
         };
         // The share is usable once audio sessions can be listed, even if nothing is playing yet.
@@ -599,13 +613,14 @@ mod native {
     /// audio before returning, so the mixer cannot keep sending silence without lanes.
     fn supervise_thread(
         input: &Samples,
+        no_sound: &AtomicBool,
         lanes: &Lanes,
         halt: &AtomicBool,
         ready: SyncSender<()>,
     ) -> Result<()> {
         let result = match unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
             Ok(()) => {
-                let result = supervise(input, lanes, halt, ready);
+                let result = supervise(input, no_sound, lanes, halt, ready);
                 unsafe { CoUninitialize() };
                 result
             }
@@ -646,6 +661,7 @@ mod native {
     /// works: one lane that fails to restart while others deliver is left to recover.
     fn supervise(
         input: &Samples,
+        no_sound: &AtomicBool,
         lanes: &Lanes,
         halt: &AtomicBool,
         ready: SyncSender<()>,
@@ -658,6 +674,8 @@ mod native {
         // Failures in a row per application, which set how long its restart waits.
         let mut failures: HashMap<u32, u32> = HashMap::new();
         let mut errors = 0_u32;
+        // How long applications have played without any of it arriving.
+        let mut unheard = Duration::ZERO;
         // Playing applications whose capture failed for a reason other than access, with the
         // error, and since when nothing has worked while some of them were failing.
         let mut blamed: HashMap<u32, i32> = HashMap::new();
@@ -759,6 +777,13 @@ mod native {
                 // An idle application has nothing to capture, so its failure is not one.
                 blamed.retain(|pid, _| wanted.get(pid) == Some(&true));
                 delivered |= healthy;
+                if !delivered && unheard < UNHEARD && wanted.values().any(|&playing| playing) {
+                    unheard += SESSION_POLL;
+                    if unheard >= UNHEARD {
+                        log::warn!("Go Live: applications play, and nothing of it can be recorded so far");
+                        no_sound.store(true, Ordering::Relaxed);
+                    }
+                }
                 if healthy || blamed.is_empty() || delivered {
                     // Something works, or nothing playing has failed: any later failure starts afresh.
                     failing_since = None;

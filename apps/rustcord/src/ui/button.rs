@@ -580,7 +580,7 @@ impl<'a> Alert<'a> {
 }
 
 /// `text` wrapped at `width`, lines `line_h` apart.
-fn wrapped(ui: &Ui, text: &str, font: FontId, line_h: f32, color: Color32, width: f32) -> Arc<Galley> {
+pub(super) fn wrapped(ui: &Ui, text: &str, font: FontId, line_h: f32, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id: font, color, line_height: Some(line_h), ..Default::default() });
     job.wrap.max_width = width;
     ui.fonts(|f| f.layout_job(job))

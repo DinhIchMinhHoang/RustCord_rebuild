@@ -4,6 +4,11 @@ pub(crate) mod call;
 pub(crate) mod call_backdrop;
 mod chat;
 mod chat_placeholder;
+pub mod account_alerts;
+mod captcha;
+pub mod checks;
+pub mod lock_window;
+mod verify;
 pub mod emoji_frecency;
 mod compose_tools;
 mod format_bar;
@@ -72,6 +77,7 @@ mod settings_icons;
 mod shortcuts;
 mod brand_icons;
 mod sidebar;
+pub mod speaking_ring;
 mod typing_fx;
 pub mod ui_theme;
 mod dock;
@@ -2949,6 +2955,14 @@ pub fn acronym(name: &str) -> String {
         "?".into()
     } else {
         out
+    }
+}
+
+/// Forget what a field could undo to (a password doesn't come back).
+pub(super) fn no_undo(ctx: &egui::Context, field: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
+        state.clear_undoer();
+        state.store(ctx, field);
     }
 }
 

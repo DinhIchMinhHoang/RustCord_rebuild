@@ -62,6 +62,8 @@ pub enum Sub {
     MuteFor,
     /// "Move To" voice channels.
     MoveTo,
+    /// "Audio Mixer": the User Volume of everyone in the call.
+    Mixer,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -486,6 +488,22 @@ impl RustCord {
         };
         let live = self.go_live.is_some();
 
+        // Audio Mixer: everyone else in the call, by name, with their User Volume.
+        let mixer_rows: Vec<(Id, String, f32)> = match call_channel.filter(|_| kind == VoiceMenuKind::CallMore) {
+            Some(c) => {
+                let gid = self.store.channels.get(&c).and_then(|ch| ch.guild_id);
+                let others = self.store.voice.get(&c).into_iter().flatten().filter(|u| Some(**u) != me);
+                others
+                    .map(|&u| {
+                        let name = self.store.nick_in(gid, Some(c), u).or_else(|| self.store.users.get(&u).map(|user| user.display_name().to_string())).unwrap_or_default();
+                        let name = if self.voice_ui.locally_muted(u) { format!("{name} · {}", crate::i18n::tr("Muted")) } else { name };
+                        (u, name, self.voice_ui.user_volume(u))
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
@@ -639,8 +657,17 @@ impl RustCord {
                                 }
                             }
                             separator(ui, &t);
+                            let mut on_mixer = false;
+                            if !mixer_rows.is_empty() {
+                                let row = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 52.0));
+                                sub(ui, Sub::Mixer, "Audio Mixer", "Volume of everyone in the call");
+                                on_mixer = ui.rect_contains_pointer(row);
+                            }
                             if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
                                 acts.push(Act::Settings);
+                            }
+                            if !on_mixer && ui.rect_contains_pointer(ui.min_rect()) {
+                                clear_sub = true;
                             }
                         }
                         VoiceMenuKind::Stream(streamer) => {
@@ -835,7 +862,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo | Sub::Mixer => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // The default device's row as Discord's: "Windows Default" over the device's name.
@@ -849,6 +876,7 @@ impl RustCord {
                 .map(|c| if c.id.is_none() { text_width(default_label, label_font()).max(text_width(default_sub, FontId::proportional(12.0))) } else { text_width(&c.label, label_font()) })
                 .fold(0.0_f32, f32::max);
             let sub_w = (widest + 8.0 + 34.0 + 2.0 * PAD + 4.0).clamp(SUB_W, 420.0);
+            let sub_w = if which == Sub::Mixer { 260.0 } else { sub_w };
             let sub_area = egui::Area::new(egui::Id::new("voice_submenu")).order(Order::Tooltip).pivot(pivot).fixed_pos(at).constrain(true).show(ctx, |ui| {
                 menu_frame(&t).show(ui, |ui| {
                     ui.set_width(sub_w - 2.0 * PAD);
@@ -874,6 +902,17 @@ impl RustCord {
                                     }
                                 }
                             }
+                        }
+                        None if which == Sub::Mixer => {
+                            eframe::egui::ScrollArea::vertical().max_height(screen.height() * 0.6).show(ui, |ui| {
+                                for (uid, name, volume) in &mixer_rows {
+                                    let mut v = *volume;
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_mixer", uid.0)), name, &mut v, 200.0);
+                                    if changed || done {
+                                        acts.push(Act::UserVolume(*uid, v, done));
+                                    }
+                                }
+                            });
                         }
                         None if which == Sub::MoveTo => {
                             if let VoiceMenuKind::User(uid, _) = kind {

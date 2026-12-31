@@ -2022,7 +2022,7 @@ pub struct VoiceMessageMeta {
 }
 
 /// A solved captcha, sent back with the request that Discord challenged.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CaptchaAnswer {
     /// The captcha widget's response.
     pub key: String,

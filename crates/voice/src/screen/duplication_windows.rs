@@ -176,6 +176,8 @@ struct Screen {
     duplication: IDXGIOutputDuplication,
     /// A copy of the picture the processor can read, remade when the size changes.
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// Whether the screen's own first picture has come.
+    drawn: bool,
 }
 
 impl Screen {
@@ -237,6 +239,7 @@ impl Screen {
                         context,
                         duplication,
                         staging: None,
+                        drawn: false,
                     });
                 }
             }
@@ -258,6 +261,16 @@ impl Screen {
             Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => return Err(Error::Lost),
             Err(_) => return Err(Error::Failed("Windows stopped duplicating the screen")),
+        }
+        // What comes before the screen's own first picture is black, and on some PCs in a
+        // format of its own. (Later ones without a new picture still move the pointer.)
+        self.drawn |= info.LastPresentTime != 0;
+        if !self.drawn {
+            // SAFETY: acquired above.
+            return match unsafe { self.duplication.ReleaseFrame() } {
+                Ok(()) => Ok(false),
+                Err(_) => Err(Error::Lost),
+            };
         }
         let copied = if flags.due() {
             self.copy(resource).map(Some)

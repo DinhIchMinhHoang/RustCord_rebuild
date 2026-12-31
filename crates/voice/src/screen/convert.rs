@@ -4,7 +4,8 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: a direct path for unscaled sources (the common "share at native
-// resolution" case: no bilinear taps, same output), and up to 8 bands instead of 4.
+// resolution" case: no bilinear taps, same output), whole rows at a time (`rows.rs`, with SSE2),
+// and only as many bands as a picture is worth.
 //! One-pass letterboxed BGRA scaling and BT.601 limited-range 4:2:0 conversion.
 //!
 //! Screen sources rarely match the stream preset (a 1440p monitor streamed at 1080p), so
@@ -12,6 +13,10 @@
 //! split into row bands across a few threads, and written straight into the encoder's
 //! input buffer. Coefficients match openh264's converter, so both encoders look the same.
 use super::{RawFrame, validate_frame};
+
+#[path = "rows.rs"]
+mod rows;
+use rows::Pixel;
 
 /// Destination chroma layout after the full-size luma plane.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -109,6 +114,8 @@ pub(crate) fn bgra_to_yuv420(
     let bands = pool
         .map_or(1, |pool| pool.current_num_threads())
         .min(height / 64)
+        // Every thread woken for a picture costs time too: one more for each 1.3 million pixels.
+        .min((width * height + if identity { 0 } else { source_width * source_height / 4 }).div_ceil(1_300_000))
         .max(1);
     // Even row counts keep every chroma row inside one band.
     let band_rows = height.div_ceil(bands).next_multiple_of(2);
@@ -200,37 +207,33 @@ impl Band<'_> {
             return;
         }
         let width = self.width;
-        let mut top = vec![[0u32; 3]; width];
-        let mut bottom = vec![[0u32; 3]; width];
+        let (mut top, mut bottom) = (vec![[0; 4]; width], vec![[0; 4]; width]);
+        // One source row, blended from two: as far as the columns reach.
+        let mut mixed = vec![0; self.columns.taps.last().map_or(0, |tap| tap.far + 4)];
+        let mut pairs = vec![[0; 2]; width / 2];
         for pair in 0..self.luma.len() / width / 2 {
             let row = self.first + pair * 2;
-            self.sample(row, &mut top);
-            self.sample(row + 1, &mut bottom);
-            let offset = pair * 2 * width;
-            for (x, rgb) in top.iter().enumerate() {
-                self.luma[offset + x] = luma(*rgb);
+            self.sample(row, &mut mixed, &mut top);
+            self.sample(row + 1, &mut mixed, &mut bottom);
+            self.put(pair, &top, &bottom, &mut pairs);
+        }
+    }
+
+    /// Two rows of the picture: their brightness, and the colours they share.
+    fn put(&mut self, pair: usize, top: &[Pixel], bottom: &[Pixel], pairs: &mut [[u8; 2]]) {
+        let width = self.width;
+        let (luma_top, luma_bottom) = self.luma[pair * 2 * width..][..2 * width].split_at_mut(width);
+        rows::luma(top, luma_top);
+        rows::luma(bottom, luma_bottom);
+        match &mut self.chroma {
+            Out::Interleaved(uv) => {
+                rows::chroma(top, bottom, uv[pair * width..][..width].as_chunks_mut().0);
             }
-            for (x, rgb) in bottom.iter().enumerate() {
-                self.luma[offset + width + x] = luma(*rgb);
-            }
-            let chroma_row = pair * width / 2;
-            for x in 0..width / 2 {
-                let mut sum = [0u32; 3];
-                for rgb in [top[2 * x], top[2 * x + 1], bottom[2 * x], bottom[2 * x + 1]] {
-                    for (total, channel) in sum.iter_mut().zip(rgb) {
-                        *total += channel;
-                    }
-                }
-                let (u, v) = chroma(sum.map(|total| (total + 2) / 4));
-                match &mut self.chroma {
-                    Out::Interleaved(uv) => {
-                        uv[2 * (chroma_row + x)] = u;
-                        uv[2 * (chroma_row + x) + 1] = v;
-                    }
-                    Out::Planar(plane_u, plane_v) => {
-                        plane_u[chroma_row + x] = u;
-                        plane_v[chroma_row + x] = v;
-                    }
+            Out::Planar(plane_u, plane_v) => {
+                rows::chroma(top, bottom, pairs);
+                let at = pair * width / 2;
+                for ((pair, u), v) in pairs.iter().zip(&mut plane_u[at..]).zip(&mut plane_v[at..]) {
+                    [*u, *v] = *pair;
                 }
             }
         }
@@ -240,94 +243,27 @@ impl Band<'_> {
     /// Produces exactly what the interpolating path does at 1:1 (all weights zero).
     fn run_identity(mut self) {
         let width = self.width;
+        let (source, stride) = (self.source, self.stride);
+        let line = |row: usize| source[row * stride..][..width * 4].as_chunks::<4>().0;
+        let mut pairs = vec![[0; 2]; width / 2];
         for pair in 0..self.luma.len() / width / 2 {
             let row = self.first + pair * 2;
-            let top = &self.source[row * self.stride..][..width * 4];
-            let bottom = &self.source[(row + 1) * self.stride..][..width * 4];
-            let offset = pair * 2 * width;
-            let (luma_top, luma_bottom) =
-                self.luma[offset..offset + 2 * width].split_at_mut(width);
-            for (out, line) in [(luma_top, top), (luma_bottom, bottom)] {
-                for (value, pixel) in out.iter_mut().zip(line.as_chunks::<4>().0) {
-                    *value = luma([
-                        u32::from(pixel[2]),
-                        u32::from(pixel[1]),
-                        u32::from(pixel[0]),
-                    ]);
-                }
-            }
-            let average = |a: &[u8; 8], b: &[u8; 8], byte: usize| {
-                (u32::from(a[byte]) + u32::from(a[byte + 4]) + u32::from(b[byte])
-                    + u32::from(b[byte + 4])
-                    + 2)
-                    / 4
-            };
-            let blocks = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
-            let chroma_row = pair * width / 2;
-            match &mut self.chroma {
-                Out::Interleaved(uv) => {
-                    let uv = &mut uv[chroma_row * 2..][..width];
-                    for (out, (a, b)) in uv.as_chunks_mut::<2>().0.iter_mut().zip(blocks) {
-                        let (u, v) =
-                            chroma([average(a, b, 2), average(a, b, 1), average(a, b, 0)]);
-                        *out = [u, v];
-                    }
-                }
-                Out::Planar(plane_u, plane_v) => {
-                    let plane_u = &mut plane_u[chroma_row..][..width / 2];
-                    let plane_v = &mut plane_v[chroma_row..][..width / 2];
-                    for ((u, v), (a, b)) in plane_u.iter_mut().zip(plane_v.iter_mut()).zip(blocks)
-                    {
-                        (*u, *v) =
-                            chroma([average(a, b, 2), average(a, b, 1), average(a, b, 0)]);
-                    }
-                }
-            }
+            self.put(pair, line(row), line(row + 1), &mut pairs);
         }
     }
 
-    /// One destination row as RGB, black outside the letterboxed picture.
-    fn sample(&self, row: usize, out: &mut [[u32; 3]]) {
+    /// One destination row, black outside the letterboxed picture. What is beside the scaled
+    /// source is never written, so it stays as `out` began.
+    fn sample(&self, row: usize, mixed: &mut [u16], out: &mut [Pixel]) {
         let Some(y) = self.rows.tap(row) else {
-            out.fill([0; 3]);
+            out.fill([0; 4]);
             return;
         };
         let (near, far) = (&self.source[y.near..], &self.source[y.far..]);
-        for (column, rgb) in out.iter_mut().enumerate() {
-            let Some(x) = self.columns.tap(column) else {
-                *rgb = [0; 3];
-                continue;
-            };
-            for (channel, value) in rgb.iter_mut().enumerate() {
-                // BGRA: red is byte 2, green 1, blue 0.
-                let byte = 2 - channel;
-                let lerp = |line: &[u8]| {
-                    let a = u32::from(line[x.near + byte]);
-                    if x.weight == 0 {
-                        return a << 8;
-                    }
-                    a * (256 - x.weight) + u32::from(line[x.far + byte]) * x.weight
-                };
-                let upper = lerp(near);
-                *value = if y.weight == 0 {
-                    (upper + 128) >> 8
-                } else {
-                    (upper * (256 - y.weight) + lerp(far) * y.weight + 32_768) >> 16
-                };
-            }
-        }
+        rows::blend(near, far, y.weight as u16, mixed);
+        let out = &mut out[self.columns.start..self.columns.end];
+        rows::pick(mixed.as_chunks().0, &self.columns.taps, out);
     }
-}
-
-fn luma([r, g, b]: [u32; 3]) -> u8 {
-    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8
-}
-
-fn chroma([r, g, b]: [u32; 3]) -> (u8, u8) {
-    let (r, g, b) = (r as i32, g as i32, b as i32);
-    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-    (u.clamp(0, 255) as u8, v.clamp(0, 255) as u8)
 }
 
 #[cfg(test)]

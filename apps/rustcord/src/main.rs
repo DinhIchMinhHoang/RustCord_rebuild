@@ -40,6 +40,7 @@ mod video_player;
 mod net_images;
 #[cfg(windows)]
 mod overlay;
+mod passkey;
 mod lottie;
 mod palette;
 mod paths;
@@ -95,6 +96,8 @@ fn app_icon() -> egui::IconData {
 fn main() -> eframe::Result<()> {
     // Before anything (the log, the saved accounts) is written there.
     cache::make_folders_private();
+    // Before the first request to Discord, the uninstaller's logout included.
+    cache::keep_device();
     #[cfg(target_os = "linux")]
     linux::prefer_x11();
     // The uninstaller's "delete my saved login": end every saved session at

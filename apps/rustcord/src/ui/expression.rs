@@ -673,7 +673,7 @@ fn first_frame(bytes: &[u8]) -> Result<ColorImage, String> {
     {
         // An MP4 clip: decode one frame and stop.
         // (As `shrink` does a picture's, from the decoder's memory.)
-        let scale = |f: &crate::video::FrameRows| f.thumbnail(MAX_POSTER).unwrap_or_else(|| crate::net_images::rgba_into_image(f.size, f.rgba()));
+        let scale = |f: &crate::video::FrameRows| f.thumbnail(MAX_POSTER).unwrap_or_else(|| f.picture());
         crate::video::mp4_first_frame(bytes, &scale)?.ok_or_else(|| "no video frames".to_string())
     }
     #[cfg(not(any(windows, target_os = "linux")))]

@@ -2798,7 +2798,7 @@ impl RustCord {
             }
             Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
-            Some(Pick::Block(on)) => self.set_blocked(user.id, on),
+            Some(Pick::Block(on)) => self.set_blocked(user.id, on, "user profile overflow menu"),
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
             None => {}

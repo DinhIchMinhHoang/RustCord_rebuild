@@ -631,6 +631,7 @@ impl Capturing {
                         stop: stopped.clone(),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
+                        no_sound: shared.preview.stats.no_sound.clone(),
                         pending: pending.clone(),
                         cancel: shared.stop.clone(),
                     },
@@ -954,6 +955,8 @@ impl Encoding {
             self.keyframe.store(true, Ordering::Release);
         }
         if data.is_empty() {
+            // Viewers still have to see what was new about it, also on a screen that stays still.
+            self.keyframe.store(true, Ordering::Release);
             self.preview.stats.dropped(1);
             return Ok(());
         }
@@ -1088,8 +1091,41 @@ struct ScreenEncoder {
     hardware: Option<hardware::Encoder>,
     settings: Settings,
     bitrate: u32,
-    /// The previous picture was dropped after encoding: the next one must be a keyframe.
-    restart: bool,
+    left_out: LeftOut,
+}
+
+/// How many pictures in a row the hardware encoder made that can't go out.
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct LeftOut(u32);
+
+#[cfg(target_os = "windows")]
+impl LeftOut {
+    /// After so many, some three seconds, the encoder is no good: it is always too slow, say.
+    const MOST: u32 = 12;
+
+    /// What goes out of what the encoder made of a picture. One over the transport limit, or one
+    /// a busy graphics card doesn't get done in time, is left out: that is no broken encoder.
+    /// Viewers can go on only from a keyframe then: any other picture refers to that one.
+    fn judge(
+        &mut self,
+        encoded: Result<(Vec<u8>, bool), &'static str>,
+    ) -> Result<(Vec<u8>, bool), &'static str> {
+        let reason = match encoded {
+            Ok((picture, keyframe)) if keyframe || self.0 == 0 => {
+                self.0 = 0;
+                return Ok((picture, keyframe));
+            }
+            Ok(_) => "The hardware encoder makes no keyframe",
+            Err(reason @ (hardware::OVERSIZED | hardware::LATE)) => reason,
+            Err(reason) => return Err(reason),
+        };
+        if self.0 == 0 {
+            log::info!("video: a picture is left out ({reason})");
+        }
+        self.0 += 1;
+        if self.0 < Self::MOST { Ok((Vec::new(), false)) } else { Err(reason) }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1104,8 +1140,8 @@ impl ScreenEncoder {
             keyframe_interval: settings.fps * KEYFRAME_SECONDS,
         };
         let hardware = crate::settings::video_hardware_acceleration()
-            .then(|| hardware::Encoder::new(config).ok())
-            .flatten();
+            .then(|| hardware::Encoder::new(config))
+            .and_then(|opened| opened.map_err(|reason| log::info!("video: {reason}")).ok());
         let software = if hardware.is_none() {
             Some(encoder(settings, bitrate)?)
         } else {
@@ -1117,7 +1153,7 @@ impl ScreenEncoder {
             hardware,
             settings,
             bitrate,
-            restart: false,
+            left_out: LeftOut::default(),
         })
     }
 
@@ -1164,24 +1200,15 @@ impl ScreenEncoder {
         force_keyframe: bool,
     ) -> Result<(Vec<u8>, bool), &'static str> {
         let (width, height) = (self.settings.width as usize, self.settings.height as usize);
-        let force_keyframe = force_keyframe || self.restart;
         let mut software_force = force_keyframe;
         if let Some(hardware) = self.hardware.as_mut() {
+            let force_keyframe = force_keyframe || self.left_out.0 > 0;
             let encoded = hardware.encode_with(width * height * 3 / 2, force_keyframe, |picture| {
                 convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Interleaved, picture)
             });
-            match encoded {
-                Ok(encoded) => {
-                    self.restart = false;
-                    return Ok(encoded);
-                }
-                // One picture over the transport limit is dropped, not a broken encoder.
-                // Later pictures would reference it, so the next one is a keyframe.
-                Err(hardware::OVERSIZED) => {
-                    self.restart = true;
-                    return Ok((Vec::new(), false));
-                }
-                Err(_) => {}
+            match self.left_out.judge(encoded) {
+                Ok(encoded) => return Ok(encoded),
+                Err(reason) => log::warn!("video: {reason}; encoding in software from here on"),
             }
             // The viewer must restart from a keyframe once the software encoder takes over.
             self.hardware = None;
@@ -1789,6 +1816,30 @@ mod tests {
         i420_to_nv12(&[1, 2, 3, 4, 5, 6, 7, 8], &[9, 10], &[11, 12], &mut nv12).unwrap();
         assert_eq!(nv12, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 10, 12]);
         assert!(i420_to_nv12(&[0; 4], &[0; 2], &[0; 2], &mut [0; 8]).is_err());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn only_a_keyframe_follows_a_picture_that_was_left_out() {
+        let (late, oversized) = (hardware::LATE, hardware::OVERSIZED);
+        let picture = |keyframe| Ok((vec![1], keyframe));
+        let nothing = Ok((Vec::new(), false));
+        let mut left_out = LeftOut::default();
+        assert_eq!(left_out.judge(picture(false)), picture(false));
+        for reason in [late, oversized] {
+            assert_eq!(left_out.judge(Err(reason)), nothing);
+            assert_eq!(left_out.judge(picture(false)), nothing);
+            assert_eq!(left_out.judge(picture(true)), picture(true));
+            assert_eq!(left_out.judge(picture(false)), picture(false));
+        }
+        assert_eq!(left_out.judge(Err("broken")), Err("broken"));
+        // An encoder that gets none out is given up.
+        for others in [Err(late), Err(oversized), picture(false)] {
+            let mut left_out = LeftOut::default();
+            assert_eq!(left_out.judge(Err(late)), nothing);
+            let given_up = (2..100).find(|_| left_out.judge(others.clone()).is_err());
+            assert_eq!(given_up, Some(LeftOut::MOST));
+        }
     }
 
     /// The real encoder path (Media Foundation where the GPU offers it, else OpenH264) on a

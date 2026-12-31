@@ -1800,7 +1800,7 @@ impl RustCord {
             // A DM with someone you blocked: Discord's notice instead of the box.
             let title = crate::i18n::tr("You cannot send messages to a user you have blocked.");
             if chat_blocker(ui, &t, "blocked_notice", None, title, None, crate::i18n::tr("Unblock")) {
-                self.set_blocked(other, false);
+                self.set_blocked(other, false, "DM Channel");
             }
         } else if !self.store.can_send(&channel) && self.followable(&channel) {
             // A server's announcement channel you can't post in: Discord's Follow.
@@ -2039,7 +2039,7 @@ impl RustCord {
                 }
             }
             UiAction::Relationship { user, add } => self.relationship(user, add, "DM Channel"),
-            UiAction::Block(user) => self.api("block-user", reqwest::Method::PUT, format!("/users/@me/relationships/{user}"), Some(serde_json::json!({ "type": 2 }))),
+            UiAction::Block(user) => self.set_blocked(user, true, "DM Channel"),
             UiAction::Retry(ch) => self.retry_load(ch),
             UiAction::RetrySend(ch, msg) => self.retry_message(ch, msg),
             UiAction::DiscardSend(ch, msg) => {

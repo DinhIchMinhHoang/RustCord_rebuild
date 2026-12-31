@@ -51,6 +51,32 @@ pub fn stream_key(guild: Option<Id>, channel: Id, user: Id) -> String {
     }
 }
 
+/// How long a stop's echo is waited for: after that a STREAM_DELETE is news.
+const STOP_ECHO: Duration = Duration::from_secs(10);
+
+/// A watch stopped here: its stream key, and when.
+struct Stopped(String, Instant);
+
+impl AsRef<str> for Stopped {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+fn expire_stops(stopped: &mut Vec<Stopped>, now: Instant) {
+    stopped.retain(|s| now.saturating_duration_since(s.1) < STOP_ECHO);
+}
+
+/// Whether a STREAM_DELETE is only Discord's echo of a stop sent from here; takes its entry.
+fn take_stop_echo<T: AsRef<str>>(stopped: &mut Vec<T>, key: &str, reason: Option<&str>) -> bool {
+    const ENDED: [&str; 5] = ["stream_ended", "stream_full", "unauthorized", "safety_guidelines_violated", "session_terminated"];
+    if reason.is_some_and(|r| ENDED.contains(&r)) {
+        stopped.retain(|k| k.as_ref() != key);
+        return false;
+    }
+    stopped.iter().position(|k| k.as_ref() == key).map(|i| stopped.remove(i)).is_some()
+}
+
 /// Discord's STREAM_DELETE reasons, said the way the official app says them.
 fn delete_reason(reason: Option<&str>) -> Option<&'static str> {
     Some(crate::i18n::tr(match reason? {
@@ -171,6 +197,8 @@ pub struct GoLiveUi {
     pub tile_drag: Option<crate::ui::call::TileDrag>,
     /// Watch this person once the call you're joining is up.
     pub pending_watch: Option<(Id, Id)>,
+    /// One stream key for each watch stopped here whose STREAM_DELETE echo hasn't come.
+    stopped_watches: Vec<Stopped>,
     /// The voice channel's text chat is open beside the call.
     pub chat_open: bool,
     /// The stream on the stage (clicked last), whose volume and full screen
@@ -760,6 +788,7 @@ impl RustCord {
         if let (Some(rect), Some(tex), true) = (shown, w.frame.clone(), crate::ui::motion::enabled()) {
             self.golive_ui.leaving.push((rect, tex, self.ctx.input(|i| i.time)));
         }
+        self.golive_ui.stopped_watches.push(Stopped(w.key.clone(), Instant::now()));
         self.backend.send(Command::StreamDelete(w.key));
     }
 
@@ -784,6 +813,11 @@ impl RustCord {
     /// STREAM_CREATE / STREAM_SERVER_UPDATE / STREAM_UPDATE / STREAM_DELETE.
     pub fn stream_dispatch(&mut self, name: &str, d: &Value) {
         let Some(key) = d["stream_key"].as_str() else { return };
+        expire_stops(&mut self.golive_ui.stopped_watches, Instant::now());
+        // The echo of our own stop must not end a watch of the same stream started since.
+        if name == "STREAM_DELETE" && take_stop_echo(&mut self.golive_ui.stopped_watches, key, d["reason"].as_str()) {
+            return;
+        }
         let mine = self.go_live.as_ref().is_some_and(|g| g.key == key);
         let watched = self.watching.iter().position(|w| w.key == key);
         if !mine && watched.is_none() {
@@ -998,6 +1032,9 @@ impl RustCord {
                 Some(v) if v.channel == channel => self.ctx.request_repaint_after(Duration::from_millis(250)),
                 _ => self.golive_ui.pending_watch = None,
             }
+        }
+        if self.go_live.as_ref().and_then(|g| g.handle.as_ref()).is_some_and(|h| h.lost_sound()) {
+            self.toast(crate::i18n::tr("Your stream has no sound: RustCord couldn't record what this PC plays. Restarting the PC may help."), true);
         }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
@@ -2250,6 +2287,29 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stop_echo_is_not_waited_for_forever() {
+        let at = Instant::now();
+        let mut stopped = vec![Stopped("a".into(), at)];
+        expire_stops(&mut stopped, at + STOP_ECHO / 2);
+        assert_eq!(stopped.len(), 1);
+        expire_stops(&mut stopped, at + STOP_ECHO);
+        assert!(stopped.is_empty());
+    }
+
+    #[test]
+    fn a_stop_echo_is_consumed_once() {
+        let mut stopped = vec!["a".to_string(), "a".to_string()];
+        assert!(!take_stop_echo(&mut stopped, "b", None));
+        assert!(take_stop_echo(&mut stopped, "a", Some("user_requested")));
+        assert!(take_stop_echo(&mut stopped, "a", None));
+        assert!(!take_stop_echo(&mut stopped, "a", None));
+        // The stream really ending is never our echo.
+        let mut stopped = vec!["a".to_string()];
+        assert!(!take_stop_echo(&mut stopped, "a", Some("stream_ended")));
+        assert!(stopped.is_empty());
+    }
 
     #[test]
     fn previews_retry_and_refresh() {

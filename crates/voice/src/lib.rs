@@ -39,7 +39,9 @@ mod agc;
 mod audio;
 mod ogg_opus;
 mod ogg_writer;
+mod past_effects;
 mod capture;
+mod congestion;
 mod crypto;
 mod echo;
 mod health;
@@ -70,6 +72,7 @@ mod video_feedback;
 mod video_playout;
 mod video_receive;
 mod video_rgba;
+mod video_send;
 mod video_sps;
 mod voice_message;
 // Exercise the exact vendored HPKE SHAKE adapter (see vendor/hpke-rs/SEREIN-PATCH.md).
@@ -85,7 +88,7 @@ use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
-pub use audio::call_input_level_db;
+pub use audio::{call_input_level_db, call_microphone_problem, MicrophoneProblem};
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
@@ -1035,6 +1038,11 @@ impl StreamHandle {
     /// requested. Zeros until capture starts.
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
+    }
+    /// True once for each time it turned out that what this computer plays can't be recorded,
+    /// so the stream has no sound though it was asked for.
+    pub fn lost_sound(&self) -> bool {
+        self.inner.preview.stats.no_sound.swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 }
 impl Drop for StreamHandle {

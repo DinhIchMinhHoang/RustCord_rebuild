@@ -484,6 +484,10 @@ pub struct Store {
     /// Your account has two-factor authentication on (Discord then asks for
     /// it instead of an emailed code, e.g. to transfer a server).
     pub account_mfa: bool,
+    /// Your account's `flags`, and what Discord wants done before it goes on
+    /// (READY): see `ui/account_alerts.rs`.
+    pub own_flags: u64,
+    pub required_action: Option<String>,
     /// Your applications to join servers, by server (Discord's
     /// UserGuildJoinRequestStore).
     pub join_requests: HashMap<Id, JoinRequest>,
@@ -812,6 +816,10 @@ impl Store {
         self.channel_info_asked.clear();
         self.me = User::deserialize(&d["user"]).ok();
         self.account_checks = AccountChecks::from_user(&d["user"]);
+        // (Only a live READY's: a cached one can say what is long done.)
+        let live = self.account_checks.is_some();
+        self.own_flags = d["user"]["flags"].as_u64().filter(|_| live).unwrap_or(0);
+        self.required_action = d["required_action"].as_str().filter(|_| live).map(String::from);
         self.age = crate::sensitive::Age::from_ready(d);
         self.account_email = d["user"]["email"].as_str().map(String::from);
         self.account_mfa = d["user"]["mfa_enabled"].as_bool().unwrap_or(false);
@@ -2567,6 +2575,9 @@ impl Store {
         }
         if let Some(c) = AccountChecks::from_user(v) {
             self.account_checks = Some(c);
+            if let Some(flags) = v["flags"].as_u64() {
+                self.own_flags = flags;
+            }
             self.account_email = v["email"].as_str().map(String::from);
             self.account_mfa = v["mfa_enabled"].as_bool().unwrap_or(false);
         }

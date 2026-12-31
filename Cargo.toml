@@ -7,7 +7,7 @@ members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates
 default-members = ["crates/deepfilternet", "crates/nearfield", "crates/discord", "crates/rencord", "crates/voice", "apps/rustcord"]
 
 [workspace.package]
-version = "0.4.59"
+version = "0.4.60"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 # The oldest Rust that builds RustCord (wreq, the API connection in crates/discord).
@@ -29,6 +29,10 @@ strip = true
 # The voice crate's patched dependencies (from Serein, see crates/voice/NOTICE.md):
 # davey without openmls' `js` feature, hpke-rs with a security backport.
 [patch.crates-io]
+# cpal 0.18.2 where (on Windows) a microphone also opens in formats it has to be
+# converted to, opens without its maker's sound effects, and a blocked one is
+# told apart from a missing one (marked "RustCord" in crates/vendor/cpal/src/host/wasapi).
+cpal = { path = "crates/vendor/cpal" }
 davey = { path = "crates/voice/vendor/davey" }
 hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
 # eframe 0.29.1 that doesn't draw a frame again when it would look the same as

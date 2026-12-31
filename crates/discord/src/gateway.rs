@@ -69,6 +69,9 @@ pub enum GatewayCommand {
     /// `SelfPresenceStore.getLocalPresence()`): `{status, since, activities,
     /// afk}`. IDENTIFY carries it; a live session sends it when it changed.
     Presence(Value),
+    /// The network may have changed: does the connection still answer? (Web's
+    /// "expedited heartbeat".) If it doesn't within seconds, a new one is made.
+    Check,
     Shutdown,
 }
 
@@ -110,6 +113,20 @@ const HEALTHY_SESSION: Duration = Duration::from_secs(60);
 /// A network that drops packets instead of refusing them would
 /// otherwise leave it at "Connecting…" for good.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Connections in a row that may fail before the next one starts a new
+/// session instead of resuming the old (web: `gatewayBackoff.fails > 4`).
+const MAX_FAILS: u32 = 4;
+/// A session last heard from longer ago isn't resumed (web's rule): Discord
+/// has ended it by then, after the PC slept for example.
+const RESUMABLE: Duration = Duration::from_secs(3 * 60);
+/// How long the answer to a heartbeat may take that was sent to find out
+/// whether the connection is still there (web's too).
+const CHECK_WAIT: Duration = Duration::from_secs(5);
+/// How long a connection that answers may take to bring READY or RESUMED.
+/// (Discord may be having trouble. Asking again rarely is all that helps,
+/// and without it RustCord would say "Connecting…" for good.)
+const READY_WAIT: Duration = Duration::from_secs(120);
 
 /// A presence's fields in web's order (its `presenceUpdate`).
 const PRESENCE_FIELDS: &[&str] = &["status", "since", "activities", "afk"];
@@ -222,7 +239,13 @@ struct SessionState {
     session_id: Option<String>,
     resume_url: Option<String>,
     seq: Option<u64>,
+    /// Seconds until the next connection.
     backoff: u64,
+    /// Connections that ended without READY or RESUMED since the last one.
+    fails: u32,
+    /// When the gateway last answered. By the clock on the wall: the other
+    /// one stands still while a Mac or a Linux PC sleeps.
+    heard: Option<SystemTime>,
     /// Sessions Discord closed as not authenticated (4003): each waits longer
     /// before the next IDENTIFY.
     unauthenticated: u32,
@@ -241,6 +264,27 @@ struct SessionState {
 const MAX_PAYLOAD: usize = 4096;
 
 impl SessionState {
+    /// The next connection starts a new session, at Discord's usual address.
+    fn forget(&mut self) {
+        self.session_id = None;
+        self.seq = None;
+        self.resume_url = None;
+    }
+
+    /// The connection couldn't be made, or broke off. The next one goes to
+    /// Discord's usual address, as web's does (the session can be resumed
+    /// there too): the one READY gave may be what can't be reached.
+    fn unreachable(&mut self, why: String) -> SessionEnd {
+        self.resume_url = None;
+        SessionEnd::Reconnect(why)
+    }
+
+    /// IDENTIFY, and whether its READY has to be in the compact form.
+    fn identify(&self) -> (String, bool) {
+        let capabilities = capabilities(self.classic);
+        (identify(&self.token, &self.presence.local, capabilities), capabilities.is_some())
+    }
+
     /// Note an app payload going out; returns its text, or None (with a
     /// warning) if it's too big for Discord, which would end the session.
     fn outgoing(&mut self, v: &Value) -> Option<String> {
@@ -314,6 +358,11 @@ where
             }
             SessionEnd::Reconnect(reason) => {
                 log::info!("gateway disconnected: {reason}");
+                state.fails += 1;
+                if state.fails > MAX_FAILS && state.session_id.is_some() {
+                    log::info!("gateway: {} connections failed in a row; the next one starts a new session", state.fails);
+                    state.forget();
+                }
                 emit(GatewayEvent::Disconnected { reason });
             }
         }
@@ -329,11 +378,12 @@ where
                     Some(GatewayCommand::Presence(p)) => {
                         state.presence.update(p, false, Instant::now());
                     }
+                    Some(GatewayCommand::Check) => {}
                     Some(GatewayCommand::Shutdown) | None => return,
                 },
             }
         }
-        state.backoff = (state.backoff * 2).min(60);
+        state.backoff = (state.backoff * 2).clamp(1, 60);
     }
 }
 
@@ -732,8 +782,8 @@ where
     let connect = async { request.send().await?.into_websocket().await };
     let ws = match tokio::time::timeout(CONNECT_TIMEOUT, connect).await {
         Ok(Ok(ws)) => ws,
-        Ok(Err(e)) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
-        Err(_) => return SessionEnd::Reconnect("couldn't connect: timed out".into()),
+        Ok(Err(e)) => return st.unreachable(format!("couldn't connect: {e}")),
+        Err(_) => return st.unreachable("couldn't connect: timed out".into()),
     };
     let (mut tx, mut rx) = ws.split();
     let mut zlib = flate2::Decompress::new(true);
@@ -747,21 +797,32 @@ where
             GatewayCommand::Presence(p) => {
                 st.presence.update(p, false, Instant::now());
             }
+            GatewayCommand::Check => {}
             GatewayCommand::Shutdown => return SessionEnd::Shutdown,
         }
     }
+
+    if st.session_id.is_some() && st.heard.is_some_and(|at| at.elapsed().is_ok_and(|t| t > RESUMABLE)) {
+        log::info!("gateway: the session was last heard from minutes ago; starting a new one");
+        st.forget();
+    }
+    st.heard = Some(SystemTime::now());
 
     // IDENTIFY (or RESUME) goes out as soon as the socket is open, as Discord
     // web's socket sends it: web doesn't wait for the gateway's HELLO first,
     // the way bot libraries do.
     // (Set when this connection identifies with capabilities: its READY is checked.)
     let mut compact = false;
-    let (hello_reply, resuming) = match (&st.session_id, st.seq) {
-        (Some(sid), Some(seq)) => (payload_text(6, &json!({ "token": st.token, "session_id": sid, "seq": seq })), true),
+    let mut resuming = false;
+    let hello_reply = match (&st.session_id, st.seq) {
+        (Some(sid), Some(seq)) => {
+            resuming = true;
+            payload_text(6, &json!({ "token": st.token, "session_id": sid, "seq": seq }))
+        }
         _ => {
-            let capabilities = capabilities(st.classic);
-            compact = capabilities.is_some();
-            (identify(&st.token, &st.presence.local, capabilities), false)
+            let (text, asks) = st.identify();
+            compact = asks;
+            text
         }
     };
     if tx.send(WsMessage::text(hello_reply)).await.is_err() {
@@ -774,7 +835,11 @@ where
     // them. Until it comes, the heartbeat's time is the time to give up.
     let mut interval: Option<u64> = None;
     let mut next_heartbeat = Instant::now() + Duration::from_secs(20);
+    // (On the wall clock, which shows that the PC slept since.)
+    let mut last_heartbeat = SystemTime::now();
     let mut acked = true;
+    // READY or RESUMED has to have come by then.
+    let mut up_by = Instant::now() + READY_WAIT;
     // Nothing but heartbeats goes out before READY / RESUMED: the app's
     // requests wait in `st.pending` until the session is up.
     let mut connected = false;
@@ -794,9 +859,13 @@ where
                 }
             }
 
+            _ = tokio::time::sleep_until(up_by), if !connected => {
+                return SessionEnd::Reconnect("the gateway brought no session".into());
+            }
+
             _ = tokio::time::sleep_until(next_heartbeat) => {
-                let Some(interval) = interval else {
-                    return SessionEnd::Reconnect("no hello from gateway".into());
+                let Some(interval) = interval.map(Duration::from_millis) else {
+                    return st.unreachable("no hello from gateway".into());
                 };
                 if !acked {
                     return SessionEnd::Reconnect("heartbeat not acknowledged".into());
@@ -805,7 +874,10 @@ where
                 if tx.send(WsMessage::text(payload_text(1, &json!(st.seq)))).await.is_err() {
                     return SessionEnd::Reconnect("failed to send heartbeat".into());
                 }
-                next_heartbeat = Instant::now() + Duration::from_millis(interval);
+                // Long overdue: the PC slept, and as a rule its connections are gone.
+                let slept = last_heartbeat.elapsed().is_ok_and(|t| t > interval + 2 * CHECK_WAIT);
+                last_heartbeat = SystemTime::now();
+                next_heartbeat = Instant::now() + if slept { CHECK_WAIT } else { interval };
             }
 
             msg = rx.next() => match msg {
@@ -857,6 +929,7 @@ where
                             }
                             if name == "READY" || name == "RESUMED" {
                                 st.backoff = 1;
+                                st.fails = 0;
                                 connected = true;
                                 st.up_since = Some(Instant::now());
                                 emit(GatewayEvent::Connected);
@@ -882,18 +955,41 @@ where
                         10 if interval.is_none() => {
                             let every = p.data["heartbeat_interval"].as_u64().unwrap_or(41_250);
                             interval = Some(every);
+                            last_heartbeat = SystemTime::now();
                             next_heartbeat = Instant::now() + Duration::from_millis(jitter(every));
                         }
-                        7 => return SessionEnd::Reconnect("server asked to reconnect".into()),
+                        7 => {
+                            // Right away, as web does it (if this one was up: Discord
+                            // sending everyone away at the door is another matter).
+                            if connected {
+                                st.backoff = 0;
+                            }
+                            return SessionEnd::Reconnect("server asked to reconnect".into());
+                        }
                         9 => {
-                            if !p.data.as_bool().unwrap_or(false) {
-                                st.session_id = None;
-                                st.seq = None;
+                            let again = p.data.as_bool().unwrap_or(false);
+                            if !again {
+                                st.forget();
+                            }
+                            // The old session is over: web starts a new one right
+                            // away, over the same connection.
+                            if std::mem::take(&mut resuming) && !again {
+                                log::info!("gateway: the old session is over; starting a new one");
+                                let (text, asks) = st.identify();
+                                compact = asks;
+                                if tx.send(WsMessage::text(text)).await.is_err() {
+                                    return SessionEnd::Reconnect("failed to identify".into());
+                                }
+                                up_by = Instant::now() + READY_WAIT;
+                                continue;
                             }
                             tokio::time::sleep(Duration::from_millis(1500 + jitter(3000))).await;
                             return SessionEnd::Reconnect("invalid session".into());
                         }
-                        11 => acked = true,
+                        11 => {
+                            acked = true;
+                            st.heard = Some(SystemTime::now());
+                        }
                         _ => {}
                     }
                 }
@@ -924,9 +1020,7 @@ where
                         // request Discord refuses meanwhile ends the login
                         // before then (`Http::login_refused`, #153).
                         4003 => {
-                            st.session_id = None;
-                            st.seq = None;
-                            st.resume_url = None;
+                            st.forget();
                             if st.up_since.take().is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
                                 st.unauthenticated = 0;
                             }
@@ -936,15 +1030,14 @@ where
                         }
                         4010..=4014 => SessionEnd::Fatal(format!("gateway closed with code {code}")),
                         4007 | 4009 => {
-                            st.session_id = None;
-                            st.seq = None;
+                            st.forget();
                             SessionEnd::Reconnect(format!("session expired ({code})"))
                         }
                         _ => SessionEnd::Reconnect(format!("gateway closed ({code})")),
                     };
                 }
                 Some(Ok(_)) => {}
-                Some(Err(e)) => return SessionEnd::Reconnect(e.to_string()),
+                Some(Err(e)) => return st.unreachable(e.to_string()),
                 None => return SessionEnd::Reconnect("connection closed".into()),
             },
 
@@ -963,6 +1056,17 @@ where
                         let _ = tx.send(WsMessage::text(text)).await;
                     }
                 }
+                Some(GatewayCommand::Check) if interval.is_some() => {
+                    let by = Instant::now() + CHECK_WAIT;
+                    // (Asked again before the answer: it isn't given longer.)
+                    next_heartbeat = if acked { by } else { by.min(next_heartbeat) };
+                    acked = false;
+                    if tx.send(WsMessage::text(payload_text(1, &json!(st.seq)))).await.is_err() {
+                        return SessionEnd::Reconnect("failed to send heartbeat".into());
+                    }
+                    last_heartbeat = SystemTime::now();
+                }
+                Some(GatewayCommand::Check) => {}
                 Some(GatewayCommand::Shutdown) | None => {
                     let _ = tx.send(WsMessage::Close(None)).await;
                     return SessionEnd::Shutdown;
@@ -977,8 +1081,7 @@ where
 fn classic_instead(st: &mut SessionState) -> SessionEnd {
     log::warn!("gateway: READY isn't in the form the capabilities ask for; starting over for the classic one");
     st.classic = true;
-    st.session_id = None;
-    st.seq = None;
+    st.forget();
     SessionEnd::Reconnect("READY in an unknown form".into())
 }
 
@@ -1110,6 +1213,106 @@ mod tests {
         server.await.unwrap();
         assert!(matches!(end, SessionEnd::Reconnect(_)));
         assert_eq!((st.session_id.as_deref(), st.seq, st.backoff), (Some("s1"), Some(1), 1));
+    }
+
+    /// A session that could be resumed, as it is kept after its connection broke.
+    fn resumable() -> SessionState {
+        SessionState {
+            token: "tok".into(),
+            backoff: 1,
+            session_id: Some("s0".into()),
+            seq: Some(7),
+            resume_url: Some("wss://gateway-us-east1-b.discord.gg".into()),
+            ..Default::default()
+        }
+    }
+
+    /// A gateway on this PC that answers each payload with the next of `answers`,
+    /// then closes. What the client sent comes back.
+    async fn answering_gateway(answers: &'static [&'static [&'static str]]) -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut sent = Vec::new();
+            for answer in answers {
+                let Ok(Some(Ok(m))) = tokio::time::timeout(2 * CHECK_WAIT, ws.next()).await else { break };
+                sent.push(m.into_text().unwrap().to_string());
+                for text in *answer {
+                    ws.send(Message::text(*text)).await.unwrap();
+                }
+            }
+            let _ = ws.close(None).await;
+            sent
+        });
+        (url, server)
+    }
+
+    const HELLO: &str = r#"{"op":10,"d":{"heartbeat_interval":41250}}"#;
+    const NEW_SESSION: &str =
+        r#"{"op":0,"t":"READY","s":1,"d":{"users":[],"guilds":[],"merged_members":[],"session_id":"s1","resume_gateway_url":"wss://gateway.discord.gg"}}"#;
+
+    #[tokio::test]
+    async fn a_session_that_is_over_makes_way_for_a_new_one_on_the_same_connection() {
+        let (url, server) = answering_gateway(&[&[HELLO, r#"{"op":9,"d":false}"#], &[NEW_SESSION]]).await;
+        let mut st = resumable();
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let _ = session(&url, &mut st, &mut cmds, &|_| {}).await;
+        let sent = server.await.unwrap();
+        assert_eq!(sent[0], r#"{"op":6,"d":{"token":"tok","session_id":"s0","seq":7}}"#);
+        assert!(sent[1].starts_with(r#"{"op":2,"d":{"token":"tok","#), "{}", sent[1]);
+        assert_eq!((st.session_id.as_deref(), st.fails), (Some("s1"), 0));
+    }
+
+    #[tokio::test]
+    async fn a_session_not_heard_from_for_minutes_is_not_resumed() {
+        for (minutes, op) in [(2, 6), (4, 2)] {
+            let (url, server) = answering_gateway(&[&[HELLO]]).await;
+            let mut st = resumable();
+            st.heard = Some(SystemTime::now() - Duration::from_secs(60 * minutes));
+            let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            let _ = session(&url, &mut st, &mut cmds, &|_| {}).await;
+            let sent = server.await.unwrap();
+            assert!(sent[0].starts_with(&format!(r#"{{"op":{op},"#)), "after {minutes} min: {}", sent[0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_that_cannot_be_reached_is_given_up_but_not_the_session() {
+        // (A port nobody listens on.)
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let mut st = resumable();
+        let (_keep, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+        let end = session(&format!("ws://127.0.0.1:{port}"), &mut st, &mut cmds, &|_| {}).await;
+        assert!(matches!(end, SessionEnd::Reconnect(ref why) if why.contains("couldn't connect")));
+        assert_eq!((st.session_id.as_deref(), st.seq, &st.resume_url), (Some("s0"), Some(7), &None));
+    }
+
+    #[tokio::test]
+    async fn a_connection_asked_whether_it_is_still_there_has_seconds_to_answer() {
+        async fn ask((url, server): (String, tokio::task::JoinHandle<Vec<String>>)) -> (String, Duration, usize) {
+            let mut st = SessionState { token: "tok".into(), backoff: 1, ..Default::default() };
+            let (tx, mut cmds) = tokio::sync::mpsc::unbounded_channel();
+            let up = |e: GatewayEvent| {
+                if matches!(e, GatewayEvent::Connected) {
+                    let _ = tx.send(GatewayCommand::Check);
+                }
+            };
+            let start = Instant::now();
+            let end = session(&url, &mut st, &mut cmds, &up).await;
+            let took = start.elapsed();
+            let SessionEnd::Reconnect(why) = end else { panic!("not to be given up") };
+            (why, took, server.await.unwrap().len())
+        }
+        const ACK: &str = r#"{"op":11}"#;
+        let answers = answering_gateway(&[&[HELLO, NEW_SESSION], &[ACK], &[ACK]]).await;
+        let silent = answering_gateway(&[&[HELLO, NEW_SESSION], &[], &[]]).await;
+        let (answers, silent) = tokio::join!(ask(answers), ask(silent));
+        // It answered: the next heartbeat follows (and this gateway closes after it).
+        assert!(!answers.0.contains("acknowledged") && answers.2 == 3, "{answers:?}");
+        assert!(silent.0.contains("acknowledged") && silent.1 < 2 * CHECK_WAIT, "{silent:?}");
     }
 
     fn presence(status: &str) -> Value {

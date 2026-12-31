@@ -1526,6 +1526,15 @@ pub fn mp4_frames_ctl(
     }
 }
 
+/// [`FrameRows::turns`] of the pictures `reader` gives: Windows reads it from
+/// the file, and leaves the turning to whoever shows them.
+#[cfg(windows)]
+unsafe fn quarter_turns(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, stream: u32) -> u8 {
+    use windows::Win32::Media::MediaFoundation::MF_MT_VIDEO_ROTATION;
+    let degrees = reader.GetCurrentMediaType(stream).and_then(|t| t.GetUINT32(&MF_MT_VIDEO_ROTATION));
+    degrees.map_or(0, |degrees| (degrees / 90 % 4) as u8)
+}
+
 /// [`mp4_frames_ctl`], with the decoder in low-latency mode when asked:
 /// frames then come out in the order they are decoded, which is only the
 /// showing order up to the first B-frame.
@@ -1616,6 +1625,7 @@ fn read_frames(
             // all the same: by the standard's numbers.)
             let nv12 = layout.7.is_some();
             let (mut w, mut h, mut stride, mut ax, mut ay, mut aw, mut ah, mut yuv) = layout;
+            let turns = quarter_turns(&reader, stream_ix);
             limit_decoder_threads(&reader, stream_ix, (w, h));
             if let Ok(pv) = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) {
                 if let Ok(d) = u64::try_from(&pv) {
@@ -1667,7 +1677,7 @@ fn read_frames(
                         None => put_row(&line(ay + y, w * 4)[ax * 4..(ax + aw) * 4], out),
                     };
                     // (Locked until `scale` is done.)
-                    let img = scale(&FrameRows { size: [aw, ah], row: &row });
+                    let img = scale(&FrameRows { size: [aw, ah], turns, row: &row });
                     let _ = b2.Unlock2D();
                     img
                 } else {
@@ -1697,7 +1707,7 @@ fn read_frames(
                             None => put_row(line(if stride < 0 { h - 1 - sy } else { sy }, (ax + aw) * 4).get(ax * 4..).unwrap_or_default(), out),
                         }
                     };
-                    let img = scale(&FrameRows { size: [aw, ah], row: &row });
+                    let img = scale(&FrameRows { size: [aw, ah], turns, row: &row });
                     let _ = buf.Unlock();
                     img
                 };
@@ -1967,8 +1977,16 @@ impl GstSource {
         app_sink.set_property("enable-last-sample", false);
         let pipeline = gstreamer::Pipeline::new();
         let fail = || "GStreamer couldn't build the playback pipeline".to_string();
-        pipeline.add_many([&decode, &queue, &convert, &capsfilter, &app_sink]).map_err(|_| fail())?;
-        gstreamer::Element::link_many([&queue, &convert, &capsfilter, &app_sink]).map_err(|_| fail())?;
+        let mut chain = vec![queue.clone(), convert, capsfilter];
+        // A phone's recording lies on its side, and says so: this turns it.
+        if let (GstKind::Video, Ok(turn)) = (kind, gst_element("videoflip")) {
+            turn.set_property_from_str("video-direction", "auto");
+            chain.push(turn);
+        }
+        chain.push(app_sink.clone());
+        pipeline.add(&decode).map_err(|_| fail())?;
+        pipeline.add_many(&chain).map_err(|_| fail())?;
+        gstreamer::Element::link_many(&chain).map_err(|_| fail())?;
         // `decodebin`/`uridecodebin` expose the decoded pads as they appear:
         // link the first one of the kind being pulled (a file's other sound
         // tracks are left unplayed; unlike Windows, which reads the enabled
@@ -2144,7 +2162,8 @@ fn gst_read_frames(
                 out[..take].copy_from_slice(from);
             }
         };
-        let img = scale(&FrameRows { size: [w, h], row: &row });
+        // (Upright already, see `GstSource::start`.)
+        let img = scale(&FrameRows { size: [w, h], turns: 0, row: &row });
         delivered = true;
         if !on_frame(ts, img) {
             break;
@@ -2433,22 +2452,33 @@ pub fn scale_within(w: usize, h: usize, rgba: Vec<u8>, max_w: usize, max_h: usiz
 /// copied whole first (1.6 MB a frame, two decoders at a time while the GIF
 /// picker fills).
 pub fn fit_within(frame: &FrameRows, max_w: usize, max_h: usize) -> ColorImage {
-    match shrunk_size(frame.size, max_w, max_h) {
+    let (max_w, max_h) = if frame.turns % 2 == 1 { (max_h, max_w) } else { (max_w, max_h) };
+    let lying = match shrunk_size(frame.size, max_w, max_h) {
         Some(to) => crate::net_images::rgba_into_image(to, shrink_rows(frame.size, to, frame.row)),
         None => crate::net_images::rgba_into_image(frame.size, frame.rgba()),
-    }
+    };
+    upright(lying, frame.turns)
 }
 
 /// A decoded video frame of `size` pixels, still in the decoder's memory:
 /// `row(y, out)` puts row `y` into `out` as RGBA (`out` comes zeroed).
 pub struct FrameRows<'a> {
     pub size: [usize; 2],
+    /// How many quarter turns clockwise it takes to stand upright: a phone
+    /// films the way its camera lies, and the file says how it was held.
+    /// (What this gives is upright.)
+    pub turns: u8,
     pub row: &'a dyn Fn(usize, &mut [u8]),
 }
 
 impl FrameRows<'_> {
-    /// The whole frame, RGBA.
-    pub fn rgba(&self) -> Vec<u8> {
+    /// The whole frame.
+    pub fn picture(&self) -> ColorImage {
+        upright(crate::net_images::rgba_into_image(self.size, self.rgba()), self.turns)
+    }
+
+    /// The whole frame as it lies in the decoder's memory, RGBA.
+    fn rgba(&self) -> Vec<u8> {
         let [w, h] = self.size;
         let mut rgba = vec![0u8; w * h * 4];
         for (y, out) in rgba.chunks_exact_mut(w * 4).enumerate().take(h) {
@@ -2471,8 +2501,21 @@ impl FrameRows<'_> {
         let rows = h.div_ceil(nh as usize) + 2;
         let view = RowView { frame: self, lines: std::cell::RefCell::new(vec![(usize::MAX, vec![0; w * 4]); rows]) };
         let small = image::imageops::thumbnail(&view, nw, nh);
-        Some(crate::net_images::rgba_into_image([nw as usize, nh as usize], small.into_raw()))
+        Some(upright(crate::net_images::rgba_into_image([nw as usize, nh as usize], small.into_raw()), self.turns))
     }
+}
+
+/// `picture` after `turns` quarter turns clockwise.
+fn upright(picture: ColorImage, turns: u8) -> ColorImage {
+    let [w, h] = picture.size;
+    let at = |x: usize, y: usize| picture.pixels[y * w + x];
+    let pixels = match turns % 4 {
+        1 => (0..w).flat_map(|x| (0..h).rev().map(move |y| at(x, y))).collect(),
+        2 => picture.pixels.iter().rev().copied().collect(),
+        3 => (0..w).rev().flat_map(|x| (0..h).map(move |y| at(x, y))).collect(),
+        _ => return picture,
+    };
+    ColorImage { size: if turns % 2 == 1 { [h, w] } else { [w, h] }, pixels }
 }
 
 /// A [`FrameRows`] as `image` reads a picture, a pixel at a time: from the
@@ -2524,7 +2567,7 @@ fn shrink_rgba(rgba: &[u8], from: [usize; 2], to: [usize; 2]) -> Vec<u8> {
 fn shrink_rows(from: [usize; 2], to: [usize; 2], row: &dyn Fn(usize, &mut [u8])) -> Vec<u8> {
     let ([w, h], [nw, nh]) = (from, to);
     if from == to {
-        return FrameRows { size: from, row }.rgba();
+        return FrameRows { size: from, turns: 0, row }.rgba();
     }
     let (columns, rows) = (triangle_taps(w, nw), triangle_taps(h, nh));
     // The input rows read lately, each kept until one `at_once` rows on
@@ -2903,6 +2946,41 @@ mod tests {
         }
     }
 
+    /// A recording from a phone lay on its side. The file says how its
+    /// pictures are turned (the matrix in `tkhd`); this one has red, green,
+    /// blue and white corners.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn videos_stand_upright() {
+        let (red, green, blue, white) = ([true, false, false], [false, true, false], [false, false, true], [true; 3]);
+        const ONE: i32 = 1 << 16;
+        for (matrix, size, shown) in [
+            ([ONE, 0, 0, ONE, 0, 0], [128, 96], [red, green, blue, white]),
+            ([0, ONE, -ONE, 0, 96, 0], [96, 128], [blue, red, white, green]),
+            ([-ONE, 0, 0, -ONE, 128, 96], [128, 96], [white, blue, green, red]),
+            ([0, -ONE, ONE, 0, 0, 128], [96, 128], [green, white, red, blue]),
+        ] {
+            let mut file = include_bytes!("../testdata/four-corners.mp4").to_vec();
+            let at = file.windows(4).position(|kind| kind == b"tkhd").unwrap() + 44;
+            for (place, value) in [0, 1, 3, 4, 6, 7].into_iter().zip(matrix) {
+                let value = if place > 5 { value * ONE } else { value };
+                file[at + place * 4..][..4].copy_from_slice(&value.to_be_bytes());
+            }
+            let img = match mp4_first_frame(&file, &|f| f.picture()) {
+                Ok(first) => first.unwrap(),
+                Err(e) if cfg!(target_os = "linux") => return eprintln!("skipping the Linux decode assertions: {e}"),
+                Err(e) => panic!("{e}"),
+            };
+            assert_eq!(img.size, size);
+            let [w, h] = size;
+            let corners = [(8, 8), (w - 9, 8), (8, h - 9), (w - 9, h - 9)].map(|(x, y)| {
+                let p = img.pixels[y * w + x];
+                [p.r(), p.g(), p.b()].map(|c| c > 128)
+            });
+            assert_eq!(corners, shown);
+        }
+    }
+
     #[test]
     fn thumbnails_from_rows_are_image_s_own() {
         for (from, max) in [([640, 640], 256), ([498, 280], 256), ([300, 900], 256), ([257, 3], 256)] {
@@ -2910,11 +2988,11 @@ mod tests {
             let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(from[0] as u32, from[1] as u32, px.clone()).unwrap());
             let theirs = img.thumbnail(max, max).into_rgba8();
             let row = |y: usize, out: &mut [u8]| out.copy_from_slice(&px[y * from[0] * 4..][..from[0] * 4]);
-            let ours = FrameRows { size: from, row: &row }.thumbnail(max).unwrap();
+            let ours = FrameRows { size: from, turns: 0, row: &row }.thumbnail(max).unwrap();
             assert_eq!(ours.size, [theirs.width() as usize, theirs.height() as usize], "{from:?}");
             assert!(ours.pixels == crate::net_images::rgba_into_image(ours.size, theirs.into_raw()).pixels, "{from:?}");
         }
-        assert!(FrameRows { size: [256, 10], row: &|_, _| {} }.thumbnail(256).is_none());
+        assert!(FrameRows { size: [256, 10], turns: 0, row: &|_, _| {} }.thumbnail(256).is_none());
     }
 
     #[test]

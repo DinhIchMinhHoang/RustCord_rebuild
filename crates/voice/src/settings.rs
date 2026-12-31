@@ -552,8 +552,8 @@ impl MicTest {
     pub fn error(&self) -> Option<&'static str> {
         self.failure.get().copied().or_else(|| {
             self.audio
-                .microphone_missing()
-                .then_some("No microphone is available")
+                .microphone_problem()
+                .map(crate::MicrophoneProblem::message)
         })
     }
 }

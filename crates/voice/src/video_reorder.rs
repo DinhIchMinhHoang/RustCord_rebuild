@@ -82,6 +82,18 @@ impl Window {
             .clamp(REPAIR_AGE, MAX_REPAIR_AGE);
         self.repair_age = Some(self.repair_age.unwrap_or(REPAIR_AGE).max(budget));
     }
+    /// Whether a retransmitted packet may be queued. Its number is whatever the sender says,
+    /// and phones and probes send stray ones: it only fills a hole, or is old and ignored.
+    pub fn fills(&self, sequence: u16) -> bool {
+        self.next.is_some_and(|next| {
+            let distance = sequence.wrapping_sub(next as u16);
+            distance >= 32768 || self.missing.contains_key(&(next + u64::from(distance)))
+        })
+    }
+    /// The next packet in order is missing, so what waits behind it cannot be used yet.
+    pub fn blocked(&self) -> bool {
+        self.next.is_some_and(|next| self.missing.contains_key(&next))
+    }
     /// Returns true when a resource/discontinuity bound forces reference-chain recovery.
     pub fn push(
         &mut self,
@@ -345,6 +357,22 @@ mod tests {
         assert!(window.nack(7, 9, now + RETRY).is_none());
         assert!(!window.push(65535, 1, true, &[9], now + RETRY));
         assert!(window.pop(now + RETRY).0.is_none());
+    }
+    #[test]
+    fn a_stray_retransmission_never_moves_the_window() {
+        let now = Instant::now();
+        let mut window = Window::default();
+        assert!(!window.fills(9)); // Nor does it start one.
+        window.push(500, 1, true, &[1], now);
+        window.pop(now);
+        for far in [1u16, 738, 2047, 2048, 9000, 32767] {
+            assert!(!window.fills(501 + far), "{far}");
+        }
+        window.push(502, 2, true, &[1], now);
+        assert!(window.fills(501) && window.blocked());
+        assert!(window.fills(400)); // Old: harmless, `push` ignores it.
+        window.push(501, 2, false, &[1], now);
+        assert!(!window.blocked());
     }
     #[test]
     fn timer_expires_unrepairable_holes_and_retries_stop() {

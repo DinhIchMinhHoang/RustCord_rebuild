@@ -1291,15 +1291,15 @@ impl RustCord {
         }
     }
 
-    /// Block `user`, or unblock them.
-    pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
-        let path = format!("/users/@me/relationships/{user}");
+    /// Block `user`, or unblock them. `location`: where the click was, as
+    /// Discord's client names it.
+    pub(crate) fn set_blocked(&mut self, user: Id, on: bool, location: &'static str) {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
-        if on {
-            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
-        } else {
-            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
-        }
+        self.moderation.seq += 1;
+        let tag = format!("mod:{}", self.moderation.seq);
+        self.api_pending.insert(tag.clone());
+        self.backend.send(crate::backend::Command::Block { tag: tag.clone(), user, on, location });
+        self.moderation.pending.push((tag, Op::Block { on, name }));
     }
 
     /// Carry out a menu row.
@@ -1338,7 +1338,7 @@ impl RustCord {
                 let nick = self.store.members.get(&(g, uid)).and_then(|m| m.nick.clone()).unwrap_or_default();
                 self.moderation.dialog = Some(Dialog::Nickname { guild: g, user, nick });
             }
-            Pick::Block(on) => self.set_blocked(uid, on),
+            Pick::Block(on) => self.set_blocked(uid, on, "GuildChannelUserContextMenu"),
             Pick::Role(role, add) => self.mod_set_role(g, uid, role, add),
             Pick::ServerMute(on) => self.mod_send(Op::Quiet("change their server mute"), Method::PATCH, member, Some(json!({ "mute": on })), ""),
             Pick::ServerDeaf(on) => self.mod_send(Op::Quiet("change their server deafen"), Method::PATCH, member, Some(json!({ "deaf": on })), ""),

@@ -46,7 +46,11 @@ impl Challenge {
     /// (Discord's reCAPTCHA ones aren't shown).
     pub fn from_error(error: &str) -> Option<Self> {
         let json = &error[error.find('{')?..];
-        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        Self::read(&serde_json::from_str(json).ok()?)
+    }
+
+    /// The same, from the reply itself.
+    pub fn read(v: &serde_json::Value) -> Option<Self> {
         let service = match v["captcha_service"].as_str() {
             None | Some("hcaptcha") => Service::HCaptcha,
             Some("turnstile") => Service::Turnstile,

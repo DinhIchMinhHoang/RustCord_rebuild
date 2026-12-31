@@ -2,6 +2,7 @@
 //! Rencord plugins and the UI.
 
 use crate::backend::{Backend, Command, Event};
+use crate::ui::lock_window::{LockWindow, Risky, Why};
 use crate::store::{Page, Store};
 use crate::style::{bold_font, self, Theme};
 use discord::gateway::GatewayEvent;
@@ -36,6 +37,8 @@ const PROFILES_KEPT: usize = 300;
 
 #[derive(Default)]
 pub struct LoginState {
+    /// The warning about account locks has been up since the login screen came.
+    pub warned: bool,
     /// Shown in the notice bar above the login page.
     pub notice: Option<String>,
     /// Why the login page couldn't be opened (WebView2 failed to start).
@@ -390,6 +393,14 @@ pub struct RustCord {
     pub login_view: Option<crate::login_view::LoginView>,
     /// A captcha Discord demanded for a message, waiting for the person to solve it.
     pub captcha: Option<CaptchaPrompt>,
+    /// What Discord wants done before it takes a request (`ui/checks.rs`).
+    pub checks: crate::ui::checks::Checks,
+    /// What Discord says about the account itself (`ui/account_alerts.rs`).
+    pub account_alerts: crate::ui::account_alerts::AccountAlerts,
+    /// The warning about account locks beside the login page.
+    pub lock_window: Option<LockWindow>,
+    /// The last thing you did that Discord has ended logins right after.
+    pub risky: Option<(Instant, Risky)>,
     /// When the login page opened (dev aid `RUSTCORD_DEV_VIEW=login-done`).
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
@@ -613,6 +624,8 @@ pub struct RustCord {
     pub dismissed_calls: std::collections::HashSet<Id>,
     /// Voice & Video preferences, device list, mic test and call view menus.
     pub voice_ui: crate::voice_call::VoiceUi,
+    /// When to say that a call has no microphone.
+    pub mic_notice: crate::voice_call::MicNotice,
     /// The soundboard picker, the servers' sounds and sounds waiting to play.
     pub soundboard: crate::ui::soundboard::Soundboard,
     /// Games' Rich Presence by connection: (application ID, activity).
@@ -973,6 +986,10 @@ impl RustCord {
             switcher: None,
             login_view: None,
             captcha: None,
+            checks: Default::default(),
+            account_alerts: Default::default(),
+            lock_window: None,
+            risky: None,
             login_opened_at: None,
             retired_login_view: None,
             group_invite: None,
@@ -1085,6 +1102,7 @@ impl RustCord {
             call_check: None,
             dismissed_calls: Default::default(),
             voice_ui: crate::voice_call::VoiceUi::load(),
+            mic_notice: Default::default(),
             soundboard: Default::default(),
             rpc_activities: Default::default(),
             rpc_sent: None,
@@ -1655,6 +1673,10 @@ impl RustCord {
         // (Their answers would go out with the next account's token.)
         self.stranger_confirm = None;
         self.captcha = None;
+        // (Its requests are given up as their windows go.)
+        self.checks = Default::default();
+        self.account_alerts = Default::default();
+        self.risky = None;
         // (The last account's playlists and devices.)
         self.spotify_panel = Default::default();
         self.friend_nickname = None;
@@ -1824,8 +1846,12 @@ impl RustCord {
         // A login the page handed over moments ago: logging in again and
         // again is what Discord may count against the account (#75, #153).
         let fresh = self.login_handed_at.take().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        let risky = self.take_risky();
         self.account_gone();
-        let text = if fresh {
+        let text = if let (Some(what), Some(name)) = (risky, &name) {
+            log::warn!("login: Discord ended it right after something it is wary of ({what:?})");
+            crate::i18n::trf("Discord ended {name}'s session. Look for an email from Discord: it may want a new password.", &[("name", name)])
+        } else if fresh {
             log::warn!("login: Discord ended a login that started moments ago");
             crate::i18n::tr("Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on RustCord's GitHub.").to_string()
         } else {
@@ -1836,6 +1862,8 @@ impl RustCord {
         };
         if self.screen == Screen::Login {
             self.login.notice = Some(text);
+            self.login.warned = true;
+            self.lock_window = Some(LockWindow::new(Why::Ended(risky)));
         } else {
             self.toast(text, true);
         }
@@ -1932,6 +1960,15 @@ impl RustCord {
                 }
                 GatewayEvent::Dispatch { name, data } => self.handle_dispatch(&name, data),
             },
+            Event::Check(news) => {
+                // Its window is in the main one: bring that up (you may be in
+                // the call's own window, or have it hidden).
+                if matches!(news, discord::checks::News::Asked(_)) {
+                    let ctx = self.ctx.clone();
+                    self.show_window(&ctx);
+                }
+                self.check_news(news);
+            }
             Event::LoginRefused => {
                 // (The gateway is still up: it goes, without a logout call,
                 // which would only be refused too.)
@@ -1967,13 +2004,8 @@ impl RustCord {
                     if let Some((c, msg, attempt)) = self.pending_jump.filter(|(c, _, _)| *c == channel) {
                         self.jump_to_message(c, msg, attempt);
                     }
-                    // Like Discord, keep at least today's messages: load older
-                    // pages until the oldest is from before midnight.
-                    if matches!(page, Page::Latest | Page::Before(_)) {
-                        self.load_until_today(channel);
-                    }
                     // Once that settles, keep the newest messages (all of
-                    // today's) on disk for the next time (not history a jump
+                    // today's that are loaded) on disk for the next time (not history a jump
                     // went back to).
                     if let (false, Some(account)) = (self.demo, self.account) {
                         if let Some(cm) = self.store.messages.get(&channel).filter(|cm| !cm.loading && !cm.newer) {
@@ -2024,6 +2056,7 @@ impl RustCord {
             }
             Event::FriendStranger { user } => self.stranger_confirm = Some(user),
             Event::RelationshipDone { user, ok } => {
+                self.risky_answered();
                 self.relationship_busy.remove(&user);
                 // Shown at once; put back if Discord didn't make it.
                 if let Some(before) = self.relationship_undo.remove(&user).filter(|_| !ok) {
@@ -2549,8 +2582,11 @@ impl RustCord {
             "CHANNEL_INFO" => self.store.channel_info(&d),
             "VOICE_CHANNEL_STATUS_UPDATE" => self.store.voice_status_update(&d),
             "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_start_time_update(&d),
-            // (Discord asks again after a resume.)
-            "RESUMED" => self.store.channel_info_asked.clear(),
+            "RESUMED" => {
+                // (Discord asks again after a resume.)
+                self.store.channel_info_asked.clear();
+                self.voice_after_resume();
+            }
             // Scheduled events, kept up to date from the gateway as in Discord web.
             "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_UPDATE" => self.store.scheduled_event_upsert(&d),
             "GUILD_SCHEDULED_EVENT_DELETE" => self.store.scheduled_event_delete(&d),
@@ -2679,6 +2715,9 @@ impl RustCord {
                     self.store.remember_member(g, &m);
                 }
                 let Ok(mut msg) = Message::deserialize(&d) else { return };
+                if msg.author.id == Id(643945264868098049) && d["flags"].as_u64().is_some_and(|f| f & crate::ui::account_alerts::URGENT_MESSAGE != 0) {
+                    self.store.own_flags |= crate::ui::account_alerts::URGENT;
+                }
                 self.store.learn_games(&msg.mention_games);
                 self.rencord.message_create(&mut msg);
                 // A post's first message, for its card in the open forum.
@@ -2775,6 +2814,10 @@ impl RustCord {
             "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" => self.store.stage_instance_update(&d),
             "STAGE_INSTANCE_DELETE" => self.store.stage_instance_delete(&d),
             "USER_UPDATE" => self.store.own_user_update(&d),
+            "USER_REQUIRED_ACTION_UPDATE" => {
+                self.store.required_action = d["required_action"].as_str().map(String::from);
+                log::info!("account: Discord wants done first: {}", self.store.required_action.as_deref().unwrap_or("nothing"));
+            }
             "GUILD_JOIN_REQUEST_CREATE" | "GUILD_JOIN_REQUEST_UPDATE" => {
                 let mut r = d["request"].clone();
                 if r.is_object() && r.get("guild_id").is_none() {
@@ -4168,17 +4211,6 @@ impl RustCord {
         }
     }
 
-    /// Load older pages until the channel's oldest loaded message is from
-    /// before local midnight. Bounded to 4 pages: opening busy channels must
-    /// not page through history on its own (Discord's anti-spam counts it).
-    fn load_until_today(&mut self, channel: Id) {
-        let Some(cm) = self.store.messages.get(&channel) else { return };
-        let today = crate::store::today_start_id();
-        if cm.has_more && cm.error.is_none() && cm.list.len() < 200 && cm.list.first().is_some_and(|m| m.id >= today) {
-            self.load_older(channel);
-        }
-    }
-
     pub fn load_older(&mut self, channel: Id) {
         let Some(cm) = self.store.messages.get_mut(&channel) else { return };
         if cm.loading || !cm.has_more {
@@ -5043,6 +5075,7 @@ impl RustCord {
         }
         if self.screen != Screen::Login {
             self.retire_login_view();
+            self.login.warned = false;
             return;
         }
         let Some(rect) = self.login.webview_rect else { return };
@@ -5058,6 +5091,8 @@ impl RustCord {
                     log::info!("login: login page opened ({} ms)", started.elapsed().as_millis());
                     self.login_view = Some(v);
                     self.login_opened_at = Some(Instant::now());
+                    self.warn_before_login();
+                    self.ctx.request_repaint();
                 }
                 Err(e) => {
                     self.login.no_runtime = crate::login_view::runtime_missing();
@@ -5076,7 +5111,11 @@ impl RustCord {
         if let Some(note) = v.note() {
             self.login.notice = Some(note);
         }
+        if v.locked() {
+            self.lock_window = Some(LockWindow::new(Why::NewPassword));
+        }
         let mut token = v.token();
+        let new_password = v.new_password();
         // Dev aid (demo only): RUSTCORD_DEV_VIEW=login-done completes a login
         // 10 s after the page opened, the same way a real one does.
         if self.demo
@@ -5090,6 +5129,7 @@ impl RustCord {
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
+            self.account_alerts.new_password = new_password;
         } else if v.failed() {
             // (After the login: one that came before the page went still counts.)
             self.retire_login_view();
@@ -5115,6 +5155,16 @@ impl RustCord {
                 Some(_) => {}
             }
         }
+    }
+
+    /// The main window (0 where that isn't known).
+    pub(crate) fn main_window(&self) -> isize {
+        self.hwnd
+    }
+
+    /// The main window is in the notification area or minimized.
+    pub(crate) fn is_out_of_sight(&self, ctx: &egui::Context) -> bool {
+        self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))
     }
 
     pub(crate) fn retire_login_view(&mut self) {
@@ -5835,13 +5885,15 @@ impl eframe::App for RustCord {
             // blank page): a hidden, idle one kept the window at 60 fps for
             // the two minutes it is kept warm.
             let embed_live = self.embed_view.as_ref().is_some_and(|v| v.idle().is_none_or(|idle| idle < Duration::from_secs(3)));
-            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || embed_live;
+            let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || self.checks.page_open() || embed_live;
             crate::linux::pump(ctx, web_page_open);
             // RustCord was launched again: that one replaces this one.
             if crate::linux::quit_asked() {
                 self.quit(ctx);
             }
         }
+        // Before anything takes a key.
+        self.checks_first(ctx);
         self.tray_actions(ctx);
         // Toggle Mute / Toggle Deafen keybinds pressed (in any app).
         let (mute, deafen) = crate::hotkey::take_toggles();
@@ -5915,7 +5967,12 @@ impl eframe::App for RustCord {
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
-            Screen::Main => self.main_ui(ctx),
+            // ("Verification Required" takes the place of everything.)
+            Screen::Main if self.account_held() => self.account_held_ui(ctx),
+            Screen::Main => {
+                self.limited_notice_ui(ctx);
+                self.main_ui(ctx)
+            }
         }
         self.check_window_frame(ctx);
         self.sync_backdrop();
@@ -5931,6 +5988,7 @@ impl eframe::App for RustCord {
         }
         self.listen_along_tick();
         self.voice_tick();
+        self.microphone_notice_tick();
         self.last_call_tick();
         self.camera_tick();
         self.spotify_tick();
@@ -5963,6 +6021,13 @@ impl eframe::App for RustCord {
         self.leaving_ui(ctx);
         self.fake_nitro_ui(ctx);
         self.incoming_call_ui(ctx);
+        if self.screen == Screen::Main {
+            self.urgent_message_ui(ctx);
+            self.new_password_ui(ctx);
+        }
+        // Over every dialog, and nothing after it gets what was typed.
+        self.checks_ui(ctx, frame);
+        self.lock_window_ui(ctx);
         self.toasts_ui(ctx);
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
         crate::style::fonts_follow_language(ctx);

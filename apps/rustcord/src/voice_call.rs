@@ -48,6 +48,8 @@ const REJOIN_BACKOFF: [Duration; 5] =
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 /// How long a call Discord dropped (close 4014) waits to hear where you went.
 const MOVE_WAIT: Duration = Duration::from_secs(5);
+/// How long a join waits for its answer once a lost connection to Discord is back.
+const RESUME_WAIT: Duration = Duration::from_secs(5);
 /// A call that stayed up this long starts its next drop from the first attempt again.
 const STABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -512,6 +514,31 @@ pub fn system_default_name() -> &'static str {
     }
 }
 
+/// The missing-microphone notice: once for each call.
+#[derive(Default)]
+pub struct MicNotice {
+    since: Option<Instant>,
+    /// The call already told, by its generation.
+    told: Option<u64>,
+}
+
+impl MicNotice {
+    /// A headset that changes its Bluetooth profile is back sooner.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
+    fn due<G: Into<u64> + Copy>(&mut self, call: Option<G>, missing: bool, now: Instant) -> bool {
+        let Some(call) = call.map(Into::into).filter(|call| missing && self.told != Some(*call)) else {
+            self.since = None;
+            return false;
+        };
+        let due = now.saturating_duration_since(*self.since.get_or_insert(now)) >= Self::PATIENCE;
+        if due {
+            self.told = Some(call);
+        }
+        due
+    }
+}
+
 /// Voice state outside a call: the preferences, the device list, the mic
 /// test and the call view's device menu.
 pub struct VoiceUi {
@@ -853,6 +880,13 @@ impl RustCord {
             return;
         }
         self.api("call-stop-ringing", reqwest::Method::POST, format!("/channels/{channel}/call/stop-ringing"), Some(serde_json::json!({})));
+    }
+
+    /// Ignore: RustCord stops ringing, and neither Discord nor the caller hears of it. (Your
+    /// other devices ring on.)
+    pub fn ignore_call(&mut self, channel: Id) {
+        log::info!("call: ignoring the call in {channel}");
+        self.dismissed_calls.insert(channel);
     }
 
     /// A DM shows its call area: a call is running there, or you're in voice there.
@@ -1493,9 +1527,45 @@ impl RustCord {
         self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
     }
 
+    /// The connection to Discord is back with the session it had (RESUMED):
+    /// what was asked for meanwhile may never have arrived.
+    pub fn voice_after_resume(&mut self) {
+        let now = Instant::now();
+        let Some(v) = self.voice.as_mut() else { return };
+        if let Some(r) = v.rejoin.as_mut() {
+            (r.due, r.left_at, r.departed) = (now, None, false);
+        } else if !(v.connected || v.started || v.dropped) {
+            // (A join that waited for the connection is answered at once, a lost one never.)
+            v.joined_at = now.checked_sub(JOIN_TIMEOUT - RESUME_WAIT).unwrap_or(now);
+        }
+    }
+
+    /// A toast once the call you're in has no sound from your microphone, saying why.
+    pub fn microphone_notice_tick(&mut self) {
+        // (Muted, or listening to a Stage: nobody waits for your voice.)
+        let speaking = !self.self_mute && !self.self_deaf && !matches!(self.my_stage(), Some((_, role)) if role != crate::store::StageRole::Speaker);
+        let call = self.voice.as_ref().filter(|v| v.connected && speaking).map(|v| v.gen);
+        let problem = call.and_then(|_| voice::call_microphone_problem());
+        let now = Instant::now();
+        if self.mic_notice.due(call, problem.is_some(), now) {
+            if let Some(problem) = problem {
+                self.toast(crate::i18n::tr(problem.message()), true);
+            }
+        } else if problem.is_some() {
+            self.ctx.request_repaint_after(MicNotice::PATIENCE);
+        }
+    }
+
     /// Drives rejoins and the join timeout; cheap, runs every frame.
     pub fn voice_tick(&mut self) {
         let now = Instant::now();
+        // Without a connection to Discord nothing is asked and no time runs out.
+        if matches!(self.conn, crate::app::ConnState::Connecting | crate::app::ConnState::Reconnecting(_)) {
+            if let Some(v) = self.voice.as_mut().filter(|v| !v.connected) {
+                v.joined_at = now;
+            }
+            return;
+        }
         // Send at the channel's bitrate, as Discord clients do; it can change mid-call.
         if let Some(v) = self.voice.as_ref() {
             let bitrate = self.voice_bitrate(v.guild, v.channel);
@@ -1554,6 +1624,7 @@ impl RustCord {
                 Some(v) if v.server.is_none() => crate::i18n::tr("Discord didn't assign a voice server"),
                 _ => crate::i18n::tr("the voice server didn't answer"),
             };
+            self.backend.send(Command::CheckConnection);
             self.schedule_rejoin(why.to_string());
             wake = Some(Duration::from_millis(500));
         }
@@ -1644,7 +1715,11 @@ impl RustCord {
                         self.leave_voice();
                     }
                     // Everything else (server restart, timeouts, network change…): rejoin.
-                    Some(r) => self.schedule_rejoin(r),
+                    // (A network that changed took the connection to Discord with it.)
+                    Some(r) => {
+                        self.backend.send(Command::CheckConnection);
+                        self.schedule_rejoin(r);
+                    }
                 }
             }
         }
@@ -2109,5 +2184,25 @@ mod tests {
         let mut p = p;
         p.set_input_sensitivity(voice::SPEAKING_THRESHOLD_DB);
         assert!(!p.auto_sensitivity() && p.automatic_sensitivity == Some(false));
+    }
+}
+
+#[cfg(test)]
+mod mic_notice_tests {
+    use super::*;
+
+    #[test]
+    fn it_waits_and_tells_once_for_each_call() {
+        let mut notice = MicNotice::default();
+        let start = Instant::now();
+        let at = |secs| start + std::time::Duration::from_secs(secs);
+        assert!(!notice.due(Some(1u64), true, at(0)));
+        // Back in time: the next loss waits again.
+        assert!(!notice.due(Some(1u64), false, at(2)));
+        assert!(!notice.due(Some(1u64), true, at(4)));
+        assert!(notice.due(Some(1u64), true, at(7)));
+        assert!(!notice.due(Some(1u64), true, at(20)));
+        assert!(!notice.due(Some(2u64), true, at(21)));
+        assert!(notice.due(Some(2u64), true, at(24)));
     }
 }

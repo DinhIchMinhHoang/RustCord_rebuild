@@ -527,6 +527,12 @@ pub struct AccountEdit {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
+    /// "Don't show this again" in the warning before logging in (`ui/lock_window.rs`).
+    pub login_warning_hidden: bool,
+    /// The ring around people while they talk (see `ui::speaking_ring`).
+    pub speaking_shape: u8,
+    pub speaking_thickness: u8,
+    pub speaking_color: Option<[u8; 3]>,
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
@@ -771,7 +777,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
+        Self { login_warning_hidden: false, zoom: 1.0, reduced_motion: false, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
             voice_background: Default::default(),
             spellcheck: true,
             self_mute: false,
@@ -821,6 +827,9 @@ impl Default for LocalPrefs {
             typing_animation: 0,
             typing_color_mode: 0,
             typing_color_anim: 0,
+            speaking_shape: 0,
+            speaking_thickness: 1,
+            speaking_color: None,
             typing_color_a: [88, 101, 242],
             typing_color_b: [235, 69, 158],
             compact_chat: false,
@@ -1005,6 +1014,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::GROUP_SPACING.store(prefs.group_spacing.clamp(0.0, 24.0).to_bits(), Relaxed);
     crate::ui::UNDERLINE_LINKS.store(prefs.underline_links, Relaxed);
     crate::ui::SWITCH_ICONS.store(prefs.switch_icons, Relaxed);
+    crate::ui::speaking_ring::set(prefs.speaking_shape, prefs.speaking_color, prefs.speaking_thickness);
     crate::ui::ROLE_COLORS.store(prefs.role_colors, Relaxed);
     crate::ui::NAME_STYLES.store(prefs.name_styles, Relaxed);
     discord::reqlog::set_enabled(prefs.experiments.request_log);
@@ -1743,6 +1753,9 @@ impl RustCord {
             self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
         }
         self.show_relationship(user, add);
+        if add {
+            self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
+        }
         self.backend.send(Command::Relationship { user, add, location });
     }
 
@@ -1753,6 +1766,7 @@ impl RustCord {
             return;
         }
         self.show_relationship(user, true);
+        self.did_risky(crate::ui::lock_window::Risky::FriendRequest);
         self.backend.send(Command::AcceptSuggestion { user });
     }
 

@@ -4,7 +4,7 @@
 //! a Join button. Discord's look (its call view is always in the Midnight
 //! theme: black), without Activities.
 
-use super::{paint_avatar, paint_cover, paint_text_emoji, HEADER};
+use super::{paint_avatar, paint_cover, paint_text_emoji, speaking_ring, HEADER};
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, rgb, rgba, Theme};
 use crate::voice_call::{HANG_UP, VOICE_GREEN};
@@ -23,6 +23,8 @@ const MIN_TILE_W: f32 = 200.0;
 const TILE_GAP: f32 = 8.0;
 /// Discord's tile corners.
 const TILE_RADIUS: f32 = 8.0;
+/// What a call's "Ignore" does.
+const IGNORE_HINT: &str = "Stops the ringing here. The caller isn't told.";
 /// How long the pointer can rest over a call before its controls fade out.
 const CONTROLS_IDLE_SECS: f64 = 3.0;
 /// The control bar's button sections: opaque, with Discord's faint border.
@@ -1651,11 +1653,11 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         let size = (rect.height() * 0.45).min(80.0);
         let av = Rect::from_center_size(rect.center(), vec2(size, size));
         if s > 0.0 {
-            p.circle_filled(av.center(), size / 2.0 + 4.0 + 6.0 * s, VOICE_GREEN.gamma_multiply(0.16 * s));
+            speaking_ring::halo(&p, av.center(), size / 2.0 + 4.0 + 6.0 * s, s);
         }
         paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &person.name);
         if s > 0.0 {
-            p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(3.0_f32, VOICE_GREEN.gamma_multiply(s)));
+            speaking_ring::circle(&p, av.center(), size / 2.0 + 1.5, 3.0, s);
         }
         if let Some(deco) = person.user.as_ref().and_then(|u| super::decoration_uri(u, resp.hovered())) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
@@ -1674,7 +1676,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         }
     }
     if s > 0.0 {
-        p.rect_stroke(rect.shrink(1.0), r - 1.0, Stroke::new(2.0_f32, VOICE_GREEN.gamma_multiply(s)));
+        speaking_ring::tile(&p, rect, r, 2.0, s);
     }
     if tile.screen {
         crate::golive::paint_live(&p, pos2(rect.left() + 12.0, rect.top() + 20.0), 11.0);
@@ -1967,7 +1969,7 @@ impl RustCord {
                 };
                 if s > 0.0 {
                     // Discord's speaking ring: 2 px of green, 2 px out from the avatar.
-                    p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(2.0_f32, VOICE_GREEN.gamma_multiply(s)));
+                    speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0, 2.0, s);
                 }
                 if presence == Presence::InCall {
                     let flags = self.store.voice_flags_in(channel, *id);
@@ -2017,11 +2019,11 @@ impl RustCord {
         if in_call {
             self.call_controls(ui, &t, bar, false);
         } else {
-            // Join Call (and Decline while it rings you).
+            // Join Call (and Decline and Ignore while it rings you).
             let rings_me = me.is_some_and(|m| ringing.contains(&m)) && !self.dismissed_calls.contains(&channel);
             let bold = bold_font(14.0);
             let (w, h, gap) = (112.0, 38.0, 12.0);
-            let total = if rings_me { w * 2.0 + gap } else { w };
+            let total = if rings_me { w * 3.0 + gap * 2.0 } else { w };
             let join = Rect::from_min_size(pos2(bar.center().x - total / 2.0, bar.center().y - h / 2.0), vec2(w, h));
             let jr = ui.interact(join, egui::Id::new("dm_call_join"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect_filled(join, 8.0, if jr.hovered() { VOICE_GREEN.lerp_to_gamma(Color32::BLACK, 0.12) } else { VOICE_GREEN });
@@ -2034,17 +2036,25 @@ impl RustCord {
                 let dec = Rect::from_min_size(pos2(join.right() + gap, join.top()), vec2(w, h));
                 let dr = ui.interact(dec, egui::Id::new("dm_call_decline"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 ui.painter().rect_filled(dec, 8.0, if dr.hovered() { red.lerp_to_gamma(Color32::BLACK, 0.15) } else { red });
-                ui.painter().text(dec.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), bold, Color32::WHITE);
+                ui.painter().text(dec.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), bold.clone(), Color32::WHITE);
                 if dr.clicked() {
                     self.decline_call(channel);
+                }
+                let ignore = dec.translate(vec2(w + gap, 0.0));
+                let ir = ui.interact(ignore, egui::Id::new("dm_call_ignore"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect_filled(ignore, 8.0, if ir.hovered() { rgba(255, 255, 255, 50) } else { rgba(255, 255, 255, 30) });
+                ui.painter().text(ignore.center(), Align2::CENTER_CENTER, crate::i18n::tr("Ignore"), bold, Color32::WHITE);
+                if ir.on_hover_text(crate::i18n::tr(IGNORE_HINT)).clicked() {
+                    self.ignore_call(channel);
                 }
             }
         }
         ui.painter().hline(area.x_range(), area.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
     }
 
-    /// Discord's incoming call box: who is calling, "Incoming Call…", decline and accept.
-    /// Shown over everything unless that DM (with its own call area) is what's open.
+    /// Discord's incoming call box: who is calling, "Incoming Call…", decline and accept, and
+    /// RustCord's own "Ignore" under them. Shown over everything unless that DM (with its own
+    /// call area) is what's open.
     pub fn incoming_call_ui(&mut self, ctx: &egui::Context) {
         let Some(channel) = self.incoming_call() else { return };
         if self.current_guild.is_none() && self.current_channel == Some(channel) && !self.friends_open {
@@ -2058,7 +2068,7 @@ impl RustCord {
             c.recipients.iter().find(|u| there.contains(&u.id)).or(c.recipients.first()).cloned()
         });
         let name = chan.as_ref().map(|c| self.store.label(c)).unwrap_or_else(|| crate::i18n::tr("Unknown").into());
-        let (mut accept, mut decline) = (false, false);
+        let (mut accept, mut decline, mut ignore) = (false, false, false);
         egui::Area::new(egui::Id::new("incoming_call")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             egui::Frame::none()
                 .fill(t.bg_floating)
@@ -2066,7 +2076,7 @@ impl RustCord {
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(140) })
                 .show(ui, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(232.0, 286.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(232.0, 314.0), Sense::hover());
                     let p = ui.painter_at(rect);
                     let av = Rect::from_center_size(pos2(rect.center().x, rect.top() + 80.0), vec2(80.0, 80.0));
                     paint_ringing(ui, &p, av.center(), 40.0);
@@ -2075,7 +2085,7 @@ impl RustCord {
                     let w = clip.layout_no_wrap(name.clone(), bold_font(20.0), t.header_primary).size().x.min(rect.width() - 24.0);
                     paint_text_emoji(ui, &clip, pos2(rect.center().x - w / 2.0, av.bottom() + 34.0), &name, bold_font(20.0), t.header_primary);
                     p.text(pos2(rect.center().x, av.bottom() + 60.0), Align2::CENTER_CENTER, crate::i18n::tr("Incoming Call…"), FontId::proportional(14.0), t.text_muted);
-                    let y = rect.bottom() - 48.0;
+                    let y = rect.bottom() - 76.0;
                     let red = Color32::from_rgb(210, 45, 57);
                     let no = Rect::from_center_size(pos2(rect.center().x - 40.0, y), vec2(56.0, 56.0));
                     let yes = Rect::from_center_size(pos2(rect.center().x + 40.0, y), vec2(56.0, 56.0));
@@ -2087,6 +2097,12 @@ impl RustCord {
                     p.text(yes.center(), Align2::CENTER_CENTER, crate::style::icon::PHONE_CALL, icon_font(24.0), Color32::WHITE);
                     decline = nr.on_hover_text(crate::i18n::tr("Decline")).clicked();
                     accept = yr.on_hover_text(crate::i18n::tr("Join Call")).clicked();
+                    let label = |color| p.layout_no_wrap(crate::i18n::tr("Ignore").into(), FontId::proportional(14.0), color);
+                    let link = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 24.0), label(t.text_muted).size() + vec2(24.0, 12.0));
+                    let ir = ui.interact(link, egui::Id::new("incoming_call_ignore"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    let text = label(if ir.hovered() { t.header_primary } else { t.text_muted });
+                    p.galley(link.center() - text.size() / 2.0, text, t.text_muted);
+                    ignore = ir.on_hover_text(crate::i18n::tr(IGNORE_HINT)).clicked();
                 });
         });
         // Discord's Esc declines (and Ctrl + Enter answers, in shortcuts.rs).
@@ -2095,6 +2111,8 @@ impl RustCord {
             self.accept_call(channel);
         } else if decline {
             self.decline_call(channel);
+        } else if ignore {
+            self.ignore_call(channel);
         }
     }
 }

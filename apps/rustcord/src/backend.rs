@@ -88,6 +88,9 @@ pub enum Command {
     /// Add a friend again, with the captcha the person solved for it
     /// (`stranger`: the request was confirmed as a stranger's).
     AddFriendSolved { user: Id, captcha: discord::model::CaptchaAnswer, stranger: bool },
+    /// Block someone, or unblock them, in the friend-list queue like the rest.
+    /// Answered as `Event::Api` under `tag`; `location` as in `Relationship`.
+    Block { tag: String, user: Id, on: bool, location: &'static str },
     /// Subscribe to a server's member list for a channel (op 37), first
     /// `windows` × 100 rows.
     SubscribeMembers { guild: Id, channel: Id, windows: usize },
@@ -165,6 +168,9 @@ pub enum Command {
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
     VoiceState { guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool },
+    /// Ask the gateway whether its connection still answers: a call that dropped
+    /// often means that the network changed.
+    CheckConnection,
     /// Somebody moved you to this voice channel: later voice state updates name it.
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
@@ -287,6 +293,9 @@ pub enum Event {
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
+    /// Discord wants something done before it takes a request, or doesn't let
+    /// this account do it (see `ui/checks.rs`).
+    Check(discord::checks::News),
     Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
@@ -567,6 +576,18 @@ enum RelOp {
     AcceptStranger,
     /// Add again with a solved captcha.
     Solved { captcha: discord::model::CaptchaAnswer, stranger: bool },
+    /// Block or unblock, answered as `Event::Api` under `tag`.
+    Block { tag: String, on: bool },
+}
+
+impl RelOp {
+    /// Tell the app what became of a change to `user`.
+    fn done(self, em: &Emitter, user: Id, result: Result<(), String>) {
+        match self {
+            RelOp::Block { tag, .. } => em.emit(Event::Api { tag, result: result.map(|()| serde_json::Value::Null) }),
+            _ => em.emit(Event::RelationshipDone { user, ok: result.is_ok() }),
+        }
+    }
 }
 
 /// Gap between two friend-list changes: a person clicking through a list.
@@ -578,7 +599,7 @@ const REL_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 /// Discord said "slow down" (429) during a change: nothing more for this long.
 const REL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Friend-list changes (accept, add, decline, remove) go out one at a time,
+/// Friend-list changes (accept, add, decline, remove, block) go out one at a time,
 /// paced like a person clicking, never all at once. Accepting many requests
 /// in a burst (each its own parallel request, none saying where it was
 /// clicked) got an account locked by Discord until its password was reset.
@@ -590,6 +611,8 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
     let mut backoff_until: Option<Instant> = None;
     // Where each person's last change was clicked (for the follow-ups).
     let mut locations: std::collections::HashMap<Id, &'static str> = std::collections::HashMap::new();
+    // Who was a suggestion: the request sent again after a captcha says so too.
+    let mut suggested: std::collections::HashSet<Id> = std::collections::HashSet::new();
     while let Some(job) = rx.recv().await {
         let now = Instant::now();
         while recent.front().is_some_and(|t| now.duration_since(*t) > REL_WINDOW) {
@@ -617,10 +640,18 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
         };
         let limited = discord::http::rate_limit_count();
         let (add, result) = match &op {
-            RelOp::Add => (true, http.add_friend(user, location).await),
-            RelOp::Suggested => (true, http.add_suggested_friend(user, location).await),
-            RelOp::Remove => (false, http.remove_relationship(user, location).await),
+            RelOp::Add => {
+                suggested.remove(&user);
+                (true, http.add_friend(user, location).await)
+            }
+            RelOp::Suggested => {
+                suggested.insert(user);
+                (true, http.add_suggested_friend(user, None, location).await)
+            }
+            RelOp::Remove | RelOp::Block { on: false, .. } => (false, http.remove_relationship(user, location).await),
+            RelOp::Block { on: true, .. } => (false, http.block(user, location).await),
             RelOp::AcceptStranger => (true, http.add_friend_with(user, None, true, location).await),
+            RelOp::Solved { captcha, stranger: false } if suggested.contains(&user) => (true, http.add_suggested_friend(user, Some(captcha), location).await),
             RelOp::Solved { captcha, stranger } => (true, http.add_friend_with(user, Some(captcha), *stranger, location).await),
         };
         let sent = Instant::now();
@@ -633,13 +664,24 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
 
         let mut stop = None;
         let ok = result.is_ok();
+        // (Whoever asked for a block says why it failed.)
+        let mut refused = None;
         if let Err(e) = result {
             let error = format!("{e:#}");
             let code = discord::http::ApiError::code_of(&e);
             let status = e.downcast_ref::<discord::http::ApiError>().map(|a| a.status);
             let captcha = crate::captcha_view::Challenge::from_error(&error);
+            // (You closed its window.)
+            let given_up = discord::checks::GivenUp::of(&e).is_some();
             let needs_confirming = code == Some(discord::http::STRANGER_REQUEST_NEEDS_CONFIRMATION);
             match &op {
+                RelOp::Block { .. } => {
+                    if given_up || captcha.is_some() || matches!(status, Some(401 | 403)) || code == Some(40002) {
+                        stop = Some("Discord refused the change");
+                    }
+                    refused = Some(error);
+                }
+                _ if given_up => stop = Some("Discord wanted a captcha"),
                 // A stranger's request: Discord asks you to confirm (like its client does).
                 RelOp::Add | RelOp::Solved { stranger: false, .. } if needs_confirming => {
                     log::info!("friends: accepting {user}'s request needs confirming (no mutual friends or small servers)");
@@ -666,12 +708,13 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
                 },
             }
         }
-        em.emit(Event::RelationshipDone { user, ok });
+        op.done(&em, user, refused.map_or_else(|| if ok { Ok(()) } else { Err(String::new()) }, Err));
         if let Some(why) = stop {
             let mut dropped = 0;
             while let Ok(j) = rx.try_recv() {
-                dropped += 1;
-                j.em.emit(Event::RelationshipDone { user: j.user, ok: false });
+                // (A block says so itself.)
+                dropped += usize::from(!matches!(j.op, RelOp::Block { .. }));
+                j.op.done(&j.em, j.user, Err(crate::i18n::tr(why).to_string()));
             }
             if dropped > 0 {
                 log::warn!("friends: {why}; dropped {dropped} queued friend-list changes");
@@ -968,6 +1011,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // here as its gateway refusing it does (#153).
                 let refused = em.clone();
                 http.on_login_refused(move || refused.emit(Event::LoginRefused));
+                // A captcha or "verify it's you": the request waits for its window.
+                let windows = em.clone();
+                http.on_check(move |news| windows.emit(Event::Check(news)));
                 // Show the account as it was last time while the gateway
                 // connects (READY for a big account takes a few seconds).
                 if let Some(account) = account {
@@ -1279,6 +1325,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 if let Some(g) = &gateway {
                     let _ = g.send(GatewayCommand::Send(voice_state(guild, channel, mute, deaf, false)));
+                }
+            }
+            Command::CheckConnection => {
+                if let Some(g) = &gateway {
+                    let _ = g.send(GatewayCommand::Check);
                 }
             }
             Command::VoiceMoved(channel) => {
@@ -1898,6 +1949,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::AcceptStranger { user } => {
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::AcceptStranger, location: None });
+            }
+            Command::Block { tag, user, on, location } => {
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Block { tag, on }, location: Some(location) });
             }
             Command::AddFriendSolved { user, captcha, stranger } => {
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });

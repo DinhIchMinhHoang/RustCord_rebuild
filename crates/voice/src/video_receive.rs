@@ -395,7 +395,27 @@ impl Receivers {
         }
         let sequence = u16::from_be_bytes([payload[0], payload[1]]);
         payload.drain(..2);
+        if self.sources.iter().any(|(known, _, source)| known == media && !source.window.fills(sequence)) {
+            return None;
+        }
         Some((*media, sequence))
+    }
+    /// Whether a picture is coming in with nothing missing from it so far.
+    pub fn arriving(&self) -> bool {
+        self.sources.iter().any(|(_, _, source)| {
+            let picture = &source.assembler;
+            !picture.frame.is_empty() && !picture.broken && !source.window.blocked()
+        })
+    }
+    /// Start receiving every source over, as closing and opening the stream again would.
+    pub fn start_over(&mut self) {
+        for (_, _, source) in &mut self.sources {
+            *source = Source {
+                rotation: source.rotation,
+                ..Source::default()
+            };
+        }
+        self.require_all_keyframes();
     }
     /// A dropped or undecodable picture invalidates every later prediction until an IDR.
     pub fn require_keyframe(&mut self, user: u64) {
@@ -1164,6 +1184,21 @@ fn decode_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starting_over_forgets_the_window_and_asks_for_a_keyframe() {
+        let mut receivers = Receivers::default();
+        receivers.announce(7, 700).unwrap();
+        receivers.announce_rtx(700, 701).unwrap();
+        receivers.push(700, 1, 900, true, &[0x65, 1]);
+        receivers.push(700, 739, 900, false, &[0x41, 1]); // A stray number leaves holes.
+        receivers.accept(7, true);
+        receivers.start_over();
+        assert!(receivers.awaiting());
+        // The next number is taken as it comes, and nothing before it is waited for.
+        assert!(receivers.push(700, 2, 1800, true, &[0x41, 1]).is_some());
+        assert!(receivers.restore_rtx(701, &mut vec![0x10, 0, 1]).is_none());
+    }
 
     #[test]
     #[cfg(target_os = "windows")]

@@ -2480,7 +2480,7 @@ impl RustCord {
                                 let resp = ui.interact(av, egui::Id::new(("voice_avatar", id.0, uid.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), &name);
                                 if self.is_speaking(uid) {
-                                    ui.painter().circle_stroke(av.center(), 13.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
+                                    super::speaking_ring::circle(ui.painter(), av.center(), 12.0, 2.0, 1.0);
                                 }
                                 let resp = resp.on_hover_text(&name);
                                 if resp.secondary_clicked() {
@@ -2528,7 +2528,7 @@ impl RustCord {
                             paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(48)), &uname);
                             // Green ring while they talk (in the call you are in).
                             if self.is_speaking(uid) {
-                                ui.painter().circle_stroke(av.center(), av.width() / 2.0 + 1.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
+                                super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
                             }
                             let flags = self.store.voice_flags_in(*id, uid);
                             // Marks on the right, right-most first.
@@ -3176,7 +3176,7 @@ impl RustCord {
             }
             Some(12) => {
                 if let Some(user) = &person {
-                    self.set_blocked(user.id, !blocked);
+                    self.set_blocked(user.id, !blocked, "ContextMenu");
                 }
             }
             Some(7) => {
@@ -3269,7 +3269,7 @@ impl RustCord {
         }
         // Green ring while you talk in a call, like the channel list's.
         if self.store.me_id().is_some_and(|id| self.is_speaking(id)) {
-            ui.painter().circle_stroke(av.center(), av.width() / 2.0 + 1.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
+            super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
         }
         // The ring is Discord's cut-out: the panel's own colour under the dot.
         let dot = av.right_bottom() - vec2(5.0, 5.0);

@@ -10,10 +10,12 @@ use tokio::time::Instant;
 
 const MTU: usize = 1200;
 const RTP_HEADER: usize = 12;
+/// The header extensions' preamble and body (`video_send`); the camera path sends none.
+const EXTENSIONS: usize = 4 + crate::video_send::EXTENSION;
 // XChaCha20-Poly1305 tag plus the rtpsize nonce trailer.
-const TRANSPORT_OVERHEAD: usize = 20;
+pub(crate) const TRANSPORT_OVERHEAD: usize = 20;
 // Reserve the original sequence number added by RFC 4588 retransmission.
-const MAX_PAYLOAD: usize = MTU - RTP_HEADER - TRANSPORT_OVERHEAD - 2;
+const MAX_PAYLOAD: usize = MTU - RTP_HEADER - EXTENSIONS - TRANSPORT_OVERHEAD - 2;
 pub(crate) const MAX_FRAGMENTS: usize = 2048;
 const MAX_DAVE_FRAME: usize = 2 * 1024 * 1024 + 64 * 1024;
 
