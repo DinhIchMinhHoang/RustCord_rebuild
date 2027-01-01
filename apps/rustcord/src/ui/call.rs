@@ -1406,12 +1406,13 @@ impl RustCord {
                     ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0_f32, t.border_subtle));
                     let track = Rect::from_center_size(pos2(r.center().x, r.top() + 72.0), vec2(6.0, 110.0));
                     let tr = ui.interact(track.expand2(vec2(18.0, 8.0)), egui::Id::new("call_stream_volume_track"), Sense::click_and_drag());
+                    let max = f32::from(voice::volume_limit()) / 100.0;
                     let mut v = volume;
                     if let Some(pos) = tr.interact_pointer_pos().filter(|_| tr.dragged() || tr.clicked()) {
-                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * 2.0;
+                        v = ((track.bottom() - pos.y) / track.height()).clamp(0.0, 1.0) * max;
                     }
                     ui.painter().rect_filled(track, 3.0, overlay(0.2));
-                    let fill_h = track.height() * v / 2.0;
+                    let fill_h = track.height() * (v / max).min(1.0);
                     ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, t.accent);
                     ui.painter().circle_filled(pos2(track.center().x, track.bottom() - fill_h), 8.0, Color32::WHITE);
                     ui.painter().text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, format!("{:.0}%", v * 100.0), FontId::proportional(12.0), t.text_normal);
@@ -1642,22 +1643,18 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
     }
-    // Speaking fades in and out; nothing animates while nobody talks.
-    let s = if !super::motion::enabled() {
-        f32::from(u8::from(tile.speaking))
-    } else {
-        ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("call_speaking", tile.id.0, tile.screen)), tile.speaking, 0.16, egui::emath::easing::cubic_out)
-    };
+    // The ring comes, breathes and goes; nothing animates while nobody talks.
+    let ring = speaking_ring::motion(ui, rect, egui::Id::new(("call_speaking", tile.id.0, tile.screen)), tile.speaking);
     if !tile.screen {
         // 80 px, as in Discord, smaller only in small tiles.
         let size = (rect.height() * 0.45).min(80.0);
         let av = Rect::from_center_size(rect.center(), vec2(size, size));
-        if s > 0.0 {
-            speaking_ring::halo(&p, av.center(), size / 2.0 + 4.0 + 6.0 * s, s);
+        if let Some((s, grow)) = ring {
+            speaking_ring::halo(&p, av.center(), size / 2.0 + 10.0 + grow, s);
         }
         paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &person.name);
-        if s > 0.0 {
-            speaking_ring::circle(&p, av.center(), size / 2.0 + 1.5, 3.0, s);
+        if let Some((s, grow)) = ring {
+            speaking_ring::circle(&p, av.center(), size / 2.0 + 1.5 + grow, 3.0, s);
         }
         if let Some(deco) = person.user.as_ref().and_then(|u| super::decoration_uri(u, resp.hovered())) {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
@@ -1675,8 +1672,8 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
             ui.data_mut(|d| d.insert_temp(tile_key(tile.id, true, stage).with("video"), pic));
         }
     }
-    if s > 0.0 {
-        speaking_ring::tile(&p, rect, r, 2.0, s);
+    if let Some((s, grow)) = ring {
+        speaking_ring::tile(&p, rect.shrink(grow), r, 2.0, s);
     }
     if tile.screen {
         crate::golive::paint_live(&p, pos2(rect.left() + 12.0, rect.top() + 20.0), 11.0);
@@ -1900,7 +1897,29 @@ impl RustCord {
             self.popout_placeholder(ui, area);
             return;
         }
-        let bar_h = 76.0;
+        let mut bar_h = 76.0;
+        // With video, absent members have no tile: their avatars stay in reach to ring them.
+        if in_call && self.dm_call_has_video(channel) {
+            let mut menu = None;
+            let mut x = area.left() + 8.0;
+            for user in self.store.channels.get(&channel).map(|c| c.recipients.as_slice()).unwrap_or_default() {
+                if Some(user.id) == me || there.contains(&user.id) || ringing.contains(&user.id) {
+                    continue;
+                }
+                bar_h = 108.0;
+                let av = Rect::from_min_size(pos2(x, area.bottom() - 104.0), vec2(24.0, 24.0));
+                paint_avatar(ui, av, Some(user.avatar_or_default(48)), user.display_name());
+                let resp = ui.interact(av, egui::Id::new(("dm_ring", channel, user.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if resp.secondary_clicked() || resp.clicked() {
+                    menu = Some((user.id, av));
+                }
+                resp.on_hover_text(user.display_name());
+                x += 28.0;
+            }
+            if let Some((user, av)) = menu {
+                self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(user, channel), av);
+            }
+        }
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - bar_h));
         let watched = in_call.then(|| self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()))).flatten();
         if self.dm_call_has_video(channel) {
@@ -1962,14 +1981,9 @@ impl RustCord {
                     p.circle_filled(av.center(), size / 2.0 + 0.5, Color32::from_black_alpha(if presence == Presence::Ringing { 110 } else { 170 }));
                 }
                 let speaking = presence == Presence::InCall && self.is_speaking(*id);
-                let s = if !super::motion::enabled() {
-                    f32::from(u8::from(speaking))
-                } else {
-                    ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("dm_call_speaking", id.0)), speaking, 0.12, egui::emath::easing::cubic_out)
-                };
-                if s > 0.0 {
+                if let Some((s, grow)) = speaking_ring::motion(ui, av, egui::Id::new(("dm_call_speaking", id.0)), speaking) {
                     // Discord's speaking ring: 2 px of green, 2 px out from the avatar.
-                    speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0, 2.0, s);
+                    speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0 + grow, 2.0, s);
                 }
                 if presence == Presence::InCall {
                     let flags = self.store.voice_flags_in(channel, *id);
@@ -1985,7 +1999,8 @@ impl RustCord {
                 if let (true, Some(user)) = (resp.clicked(), user) {
                     open = Some((user.clone(), av.right_top()));
                 }
-                if resp.secondary_clicked() && presence == Presence::InCall {
+                // (In the call, absent people's menu has "Ring".)
+                if resp.secondary_clicked() && (in_call || presence == Presence::InCall) {
                     menu = Some((*id, resp.interact_pointer_pos().unwrap_or(av.center())));
                 }
                 resp.on_hover_text(match presence {
@@ -2015,7 +2030,7 @@ impl RustCord {
                 self.open_profile(user, None, at + vec2(12.0, 0.0));
             }
         }
-        let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - bar_h), area.max);
+        let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 76.0), area.max);
         if in_call {
             self.call_controls(ui, &t, bar, false);
         } else {

@@ -2479,8 +2479,8 @@ impl RustCord {
                                 let name = user.map(|u| u.display_name().to_string()).unwrap_or_default();
                                 let resp = ui.interact(av, egui::Id::new(("voice_avatar", id.0, uid.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), &name);
-                                if self.is_speaking(uid) {
-                                    super::speaking_ring::circle(ui.painter(), av.center(), 12.0, 2.0, 1.0);
+                                if let Some((s, grow)) = super::speaking_ring::motion(ui, av, egui::Id::new(("voice_avatar_speaking", uid.0)), self.is_speaking(uid)) {
+                                    super::speaking_ring::circle(ui.painter(), av.center(), 12.0 + grow, 2.0, s);
                                 }
                                 let resp = resp.on_hover_text(&name);
                                 if resp.secondary_clicked() {
@@ -2527,8 +2527,8 @@ impl RustCord {
                             let av = Rect::from_center_size(pos2(row.left() + 16.0, r.center().y), vec2(24.0, 24.0));
                             paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(48)), &uname);
                             // Green ring while they talk (in the call you are in).
-                            if self.is_speaking(uid) {
-                                super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
+                            if let Some((s, grow)) = super::speaking_ring::motion(ui, av, egui::Id::new(("voice_row_speaking", uid.0)), self.is_speaking(uid)) {
+                                super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0 + grow, 2.0, s);
                             }
                             let flags = self.store.voice_flags_in(*id, uid);
                             // Marks on the right, right-most first.
@@ -2884,6 +2884,10 @@ impl RustCord {
                             right_edge += 5.0 + w;
                         }
                     }
+                }
+                if let Some(channel) = self.shown_voice(u.id, "showInDms") {
+                    self.paint_speaker(ui, &painter, right_edge + 5.0, name_y, channel, t, &resp);
+                    right_edge += super::user_voice_show::SPEAKER;
                 }
                 let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
@@ -3268,8 +3272,9 @@ impl RustCord {
             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
         }
         // Green ring while you talk in a call, like the channel list's.
-        if self.store.me_id().is_some_and(|id| self.is_speaking(id)) {
-            super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
+        let speaking = self.store.me_id().is_some_and(|id| self.is_speaking(id));
+        if let Some((s, grow)) = super::speaking_ring::motion(ui, av, egui::Id::new("panel_speaking"), speaking) {
+            super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0 + grow, 2.0, s);
         }
         // The ring is Discord's cut-out: the panel's own colour under the dot.
         let dot = av.right_bottom() - vec2(5.0, 5.0);

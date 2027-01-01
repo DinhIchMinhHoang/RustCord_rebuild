@@ -31,6 +31,11 @@ fn duration(opus: &[u8]) -> usize {
     };
     (frame * frames).min(5_760)
 }
+/// Whether a packet can carry Opus in-band FEC for the one before it: only SILK and
+/// hybrid packets (TOC configurations 0-15) have room for the redundant copy.
+pub(crate) fn may_carry_fec(opus: &[u8]) -> bool {
+    opus.first().is_some_and(|toc| toc >> 3 < 16)
+}
 #[derive(Default)]
 pub(crate) struct Jitter {
     packets: Vec<(u16, Vec<u8>)>,

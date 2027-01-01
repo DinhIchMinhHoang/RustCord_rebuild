@@ -1,6 +1,7 @@
 //! The ring around people while they talk: Discord's green one, or a shape,
 //! colour and thickness of your own (Settings → Voice & Video). Only you
-//! see it. It stands still, so that it costs nothing more than Discord's.
+//! see it. It grows in, breathes while they talk and fades out; with Reduced
+//! Motion it stands still. Frames are only asked for while a ring shows.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
@@ -85,6 +86,28 @@ impl Outline for Tile {
         egui::epaint::tessellator::path::rounded_rectangle(&mut path, self.rect.shrink(out), egui::Rounding::same((self.rounding - out).max(0.0)));
         path
     }
+}
+
+/// How the ring under `id` is drawn this frame: its strength, and how far (in
+/// points) it is out of its place. None: no ring. `rect`: what it goes around.
+pub fn motion(ui: &Ui, rect: Rect, id: egui::Id, speaking: bool) -> Option<(f32, f32)> {
+    if !super::motion::enabled() {
+        return speaking.then_some((1.0, 0.0));
+    }
+    let shown = ui.ctx().animate_bool_with_time_and_easing(id, speaking, 0.16, egui::emath::easing::cubic_out);
+    if shown <= 0.0 {
+        return None;
+    }
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    Some(breathe(shown, ui.input(|i| i.time)))
+}
+
+/// `shown` 0 to 1 while it comes or goes; a breath takes 1.2 s.
+fn breathe(shown: f32, time: f64) -> (f32, f32) {
+    let wave = (time / 1.2 * std::f64::consts::TAU).sin() as f32 * 0.5 + 0.5;
+    (shown * (1.0 - 0.25 * wave), 3.0 * (1.0 - shown) + wave * shown)
 }
 
 /// Around a picture, `inner` from its middle to the ring's inner edge.
@@ -236,6 +259,15 @@ mod tests {
         assert_eq!(look(), (SHAPES.len() as u32 - 1, VOICE_GREEN, 1.75));
         set(0, None, 1);
         assert_eq!(look(), (0, VOICE_GREEN, 1.0));
+    }
+
+    #[test]
+    fn the_ring_breathes_gently_and_grows_in() {
+        for i in 0..24 {
+            let (strength, grow) = breathe(1.0, f64::from(i) * 0.1);
+            assert!((0.75..=1.0).contains(&strength) && (0.0..=1.0).contains(&grow));
+        }
+        assert_eq!(breathe(0.0, 0.0), (0.0, 3.0));
     }
 
     #[test]

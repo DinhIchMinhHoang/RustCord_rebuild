@@ -91,8 +91,14 @@ fn held_modifiers() -> u32 {
     0
 }
 
-/// How long you keep sending after letting go (Discord's default release delay).
-const RELEASE_MS: u64 = 20;
+/// Push to Talk's release delay, in ms: Discord's range, and the default.
+/// (Discord's is 20, but RustCord always sent for about 200 ms more, so word
+/// endings came through.)
+pub const RELEASE_MIN_MS: u32 = 20;
+pub const RELEASE_MAX_MS: u32 = 2000;
+pub const RELEASE_DEFAULT_MS: u32 = 200;
+/// How long you keep sending after letting go.
+static RELEASE_MS: AtomicU32 = AtomicU32::new(RELEASE_DEFAULT_MS);
 /// How often the keys are looked at: with Push to Talk on, and with only a
 /// toggle keybind set (a key press lasts far longer).
 const PTT_POLL: Duration = Duration::from_millis(8);
@@ -138,8 +144,28 @@ fn is_mouse_button(vk: u32) -> bool {
 pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
     match MOUSE_BUTTONS.into_iter().find(|vk| pressed(*vk)) {
         Some(button) => Some((button, held_modifiers())),
-        None => crate::overlay::combo_pressed(),
+        None => two_keys(pressed, held_modifiers()).or_else(crate::overlay::combo_pressed),
     }
+}
+
+/// Where a shortcut of two keys (`*` with `-`) has its second one: its code,
+/// above the modifier bits. The higher code is always the key, so the order
+/// they are pressed in doesn't matter.
+const SECOND_KEY: u32 = 8;
+
+/// The key held with a shortcut's key (0: none), from its modifiers.
+pub fn second_key(mods: u32) -> u32 {
+    mods >> SECOND_KEY & 0xff
+}
+
+/// Two keys down together (Shift, Ctrl, Alt and the Windows keys aside).
+// shortcut: a pair starting with an F key records as that key alone (recording
+// ends at the first complete shortcut); record on release if that matters.
+#[cfg(any(windows, test))]
+fn two_keys(down: impl Fn(u32) -> bool, keyboard: u32) -> Option<(u32, u32)> {
+    let mut keys = (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x1b | 0x5b | 0x5c | 0xa0..=0xa5) && down(*vk));
+    let (second, key) = (keys.next()?, keys.next()?);
+    Some((key, keyboard | second << SECOND_KEY))
 }
 
 /// Whether `vk` is the Push-to-Talk key right now.
@@ -219,6 +245,11 @@ pub fn set_push_to_talk(key: Option<u32>) {
     }
 }
 
+/// Push to Talk's release delay (Voice & Video → Input Mode), in ms.
+pub fn set_release_delay(ms: u32) {
+    RELEASE_MS.store(ms.clamp(RELEASE_MIN_MS, RELEASE_MAX_MS), Ordering::Release);
+}
+
 /// Starts the key thread the first time; wakes it if it is parked.
 fn wake_watcher() {
     let watcher = WATCHER.get_or_init(|| match std::thread::Builder::new().name("rustcord-keys".into()).spawn(watch) {
@@ -259,7 +290,7 @@ fn watch() {
                 true
             } else {
                 let since = *released_at.get_or_insert_with(Instant::now);
-                sending && since.elapsed() < Duration::from_millis(RELEASE_MS)
+                sending && since.elapsed() < Duration::from_millis(RELEASE_MS.load(Ordering::Acquire).into())
             };
             if want != sending {
                 sending = want;
@@ -289,7 +320,8 @@ fn toggle_hits(toggles: [(Toggle, Option<(u32, u32)>); 2], down: &mut u8, key_do
     let mut hit = 0;
     for (which, combo) in toggles {
         match combo {
-            Some((key, mods)) if key_down(key) => {
+            Some((key, mods)) if key_down(key) && (second_key(mods) == 0 || key_down(second_key(mods))) => {
+                let mods = mods & 0xff;
                 let held = |m: u32| m == mods || (mods == 0 && is_mouse_button(key));
                 if *down & which.bit() == 0 && held(modifiers()) {
                     hit |= which.bit();
@@ -324,6 +356,18 @@ mod tests {
         assert_eq!(look(&mut down, true, 4), 0);
         assert_eq!(look(&mut down, false, 0), 0);
         assert_eq!(look(&mut down, true, 4), Toggle::Mute.bit());
+    }
+
+    #[test]
+    fn a_shortcut_of_two_keys_wants_both() {
+        let (star, minus) = (0x6a, 0x6d);
+        let combo = two_keys(|vk| vk == star || vk == minus, 0);
+        assert_eq!(combo, Some((minus, star << SECOND_KEY)));
+        assert_eq!(two_keys(|vk| vk == star, 0), None);
+        let keys = [(Toggle::Mute, combo), (Toggle::Deafen, None)];
+        let mut down = 0;
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == minus, || 0), 0);
+        assert_eq!(toggle_hits(keys, &mut down, |vk| vk == star || vk == minus, || 0), Toggle::Mute.bit());
     }
 
     #[test]

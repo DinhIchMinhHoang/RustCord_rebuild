@@ -538,6 +538,16 @@ impl AudioPlayer {
         self.remembered
     }
 
+    /// The Audio Mixer's Media level: every player takes it, the one playing at once.
+    pub fn mix_media(&mut self, level: f32) {
+        self.players.get_mut().clear();
+        let level = level.clamp(0.0, 1.0);
+        self.remembered = MediaVolume { level: if level > 0.0 { level } else { self.remembered.level }, muted: level <= 0.0 };
+        if let Some(p) = &self.current {
+            p.sink.set_volume(self.remembered.gain());
+        }
+    }
+
     /// Mute or unmute the player for `url` (only that one).
     pub fn toggle_mute(&mut self, url: &str) {
         let mut v = self.volume(url);
@@ -567,6 +577,11 @@ impl AudioPlayer {
 
     /// Play a soundboard sound (fire and forget; several may overlap).
     pub fn play_effect(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        self.play_effect_for(bytes, volume, Duration::MAX);
+    }
+
+    /// [`Self::play_effect`], cut off after `most`.
+    pub fn play_effect_for(&mut self, bytes: Arc<[u8]>, volume: f32, most: Duration) {
         if self.output.is_none() {
             match DeviceSinkBuilder::open_default_sink() {
                 Ok(mut out) => {
@@ -584,7 +599,7 @@ impl AudioPlayer {
             Ok(source) => {
                 let sink = Sink::connect_new(output.mixer());
                 sink.set_volume(volume.clamp(0.0, 2.0));
-                sink.append(source);
+                sink.append(rodio::Source::take_duration(source, most));
                 self.effects.push(sink);
             }
             Err(e) => {

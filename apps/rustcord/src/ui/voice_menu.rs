@@ -114,6 +114,8 @@ enum Act {
     Profile(Id),
     Mention(Id),
     Message(Id),
+    Ring(Id, Id),
+    PopOutStream(Id),
     ServerMute(Id, bool),
     ServerDeaf(Id, bool),
     Disconnect(Id),
@@ -290,6 +292,38 @@ pub fn paint_slider(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &m
 }
 
 pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value: &mut f32, max: f32, text: impl Fn(f32) -> String) -> (bool, bool) {
+    paint_slider_bar(ui, id, track, value, max, text, |p, bar, x| {
+        // (Discord's --slider-track-background, within a few shades.)
+        p.rect_filled(bar, 2.0, t.interactive_muted);
+        p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
+    })
+}
+
+/// The quietest level the input sensitivity and its meters go to, in dBFS (Discord's).
+pub const QUIETEST_DB: f32 = -100.0;
+
+/// The input sensitivity (dBFS) on a slider that shows the microphone's `level` in its bar:
+/// yellow is not sent, green is, bright up to the level right now.
+pub fn paint_sensitivity(ui: &mut Ui, id: egui::Id, track: Rect, db: &mut f32, level: f32) -> (bool, bool) {
+    let mut v = db.clamp(QUIETEST_DB, 0.0) - QUIETEST_DB;
+    let done = paint_slider_bar(ui, id, track, &mut v, -QUIETEST_DB, |v| format!("{:.0} dB", v + QUIETEST_DB), |p, bar, x| {
+        let bar = bar.expand2(vec2(0.0, 2.0));
+        let travel = bar.shrink2(vec2(5.0, 0.0));
+        let lit = travel.left() + ((level - QUIETEST_DB) / -QUIETEST_DB).clamp(0.0, 1.0) * travel.width();
+        for (part, color) in [(bar.with_max_x(x), Color32::from_rgb(0xf0, 0xb2, 0x32)), (bar.with_min_x(x), crate::voice_call::VOICE_GREEN)] {
+            p.rect_filled(part, 4.0, color.gamma_multiply(0.35));
+            if level > QUIETEST_DB && lit > part.left() {
+                p.rect_filled(part.with_max_x(lit.min(part.right())), 4.0, color);
+            }
+        }
+    });
+    if done.0 || done.1 {
+        *db = v + QUIETEST_DB;
+    }
+    done
+}
+
+fn paint_slider_bar(ui: &mut Ui, id: egui::Id, track: Rect, value: &mut f32, max: f32, text: impl Fn(f32) -> String, paint: impl FnOnce(&egui::Painter, Rect, f32)) -> (bool, bool) {
     let resp = ui.interact(track, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     // The grabber travels 5 px short of each end, like Discord's.
     let travel = track.shrink2(vec2(5.0, 0.0));
@@ -303,16 +337,19 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
             }
         }
     }
+    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
+        *value = v;
+        changed = true;
+    }
     let frac = (*value / max).clamp(0.0, 1.0);
     let bar = Rect::from_center_size(track.center(), vec2(track.width(), 4.0));
     let x = travel.left() + frac * travel.width();
     let p = ui.painter();
-    p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
-    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
+    paint(p, bar, x);
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
-    if resp.hovered() || resp.dragged() {
+    if resp.hovered() || resp.dragged() || super::slider_keys::held(&resp) {
         // The value in a dark bubble over the grabber.
         let tip = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, id.with("tip")));
         let g = tip.layout_no_wrap(text(*value), label_font(), Color32::WHITE);
@@ -320,7 +357,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
         tip.rect_filled(bubble, 6.0, Color32::from_rgb(0x11, 0x12, 0x14));
         tip.galley(bubble.center() - g.size() / 2.0, g, Color32::WHITE);
     }
-    (changed, resp.drag_stopped() || resp.clicked())
+    (changed, super::slider_keys::let_go(&resp))
 }
 
 /// "Input Level": Discord's tick meter, green up to the microphone level.
@@ -329,11 +366,12 @@ fn level_row(ui: &mut Ui, t: &Theme, level_db: f32, threshold_db: f32) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
     ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr("Input Level"), label_font(), t.text_normal);
     let meter = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 34.0), pos2(row.right() - 8.0, row.top() + 50.0));
-    // -70 dBFS (silence) to 0 (full scale).
-    let frac = ((level_db + 70.0) / 70.0).clamp(0.0, 1.0);
+    // -100 dBFS (silence) to 0 (full scale).
+    let norm = |db: f32| ((db - QUIETEST_DB) / -QUIETEST_DB).clamp(0.0, 1.0);
+    let frac = norm(level_db);
     let ticks = ((meter.width() + 2.0) / 4.0).floor() as usize;
     let lit = (frac * ticks as f32).round() as usize;
-    let sent = (((threshold_db + 70.0) / 70.0).clamp(0.0, 1.0) * ticks as f32).round() as usize;
+    let sent = (norm(threshold_db) * ticks as f32).round() as usize;
     for i in 0..ticks {
         let x = meter.left() + i as f32 * 4.0;
         let r = Rect::from_min_size(pos2(x, meter.top()), vec2(2.0, meter.height()));
@@ -418,7 +456,7 @@ impl RustCord {
         let iso = self.voice_ui.prefs.voice_isolation;
         let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
-        let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
+        let sens = self.voice_ui.prefs.input_sensitivity.clamp(QUIETEST_DB, 0.0);
         let (auto_sens, meter_mark) = (self.voice_ui.prefs.auto_sensitivity_on(), self.voice_ui.prefs.meter_mark());
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
@@ -586,14 +624,14 @@ impl RustCord {
                                 if in_call {
                                     level_row(ui, &t, level, meter_mark);
                                 }
-                                // Same scale as the meter above: -70 dB at the left, 0 at the
+                                // Same scale as the meter above: -100 dB at the left, 0 at the
                                 // right. (Hidden while automatic sensitivity decides.)
                                 if !auto_sens {
-                                    let mut v = sens + 70.0;
+                                    let mut v = sens - QUIETEST_DB;
                                     let (changed, done) =
-                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, -QUIETEST_DB, |v| format!("{:.0} dB", v + QUIETEST_DB));
                                     if changed || done {
-                                        acts.push(Act::Sensitivity(v - 70.0, done));
+                                        acts.push(Act::Sensitivity(v + QUIETEST_DB, done));
                                     }
                                 }
                             }
@@ -681,7 +719,7 @@ impl RustCord {
                             }
                             separator(ui, &t);
                             let mut v = stream_volume.unwrap_or(100.0);
-                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
+                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, f32::from(voice::volume_limit()));
                             if changed || done {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
@@ -698,6 +736,9 @@ impl RustCord {
                             separator(ui, &t);
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
+                            }
+                            if item_row(ui, &t, None, "Pop Out Stream", false).clicked() {
+                                acts.push(Act::PopOutStream(streamer));
                             }
                             // Discord's Stream Zoom (100-300 %) and Fit stream to container.
                             if let Some((zoom, cover)) = view {
@@ -756,6 +797,12 @@ impl RustCord {
                             if !is_me && item_row(ui, &t, None, "Message", false).clicked() {
                                 acts.push(Act::Message(uid));
                             }
+                            // "Ring" / "Stop Ringing" someone who isn't in your DM call.
+                            if let Some((channel, label)) = self.ring_action(uid) {
+                                if item_row(ui, &t, None, label, false).clicked() {
+                                    acts.push(Act::Ring(channel, uid));
+                                }
+                            }
                             if !is_me {
                                 if flags.streaming {
                                     let watching_them = self.watching.iter().any(|w| w.streamer == uid);
@@ -766,12 +813,12 @@ impl RustCord {
                                 }
                                 separator(ui, &t);
                                 let mut v = vol;
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, 200.0);
+                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, f32::from(voice::volume_limit()));
                                 if changed || done {
                                     acts.push(Act::UserVolume(uid, v, done));
                                 }
                                 if let Some(mut v) = stream_volume {
-                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, 200.0);
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, f32::from(voice::volume_limit()));
                                     if changed || done {
                                         acts.push(Act::StreamVolume(uid, v, done));
                                     }
@@ -907,7 +954,7 @@ impl RustCord {
                             eframe::egui::ScrollArea::vertical().max_height(screen.height() * 0.6).show(ui, |ui| {
                                 for (uid, name, volume) in &mixer_rows {
                                     let mut v = *volume;
-                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_mixer", uid.0)), name, &mut v, 200.0);
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_mixer", uid.0)), name, &mut v, f32::from(voice::volume_limit()));
                                     if changed || done {
                                         acts.push(Act::UserVolume(*uid, v, done));
                                     }
@@ -1086,6 +1133,14 @@ impl RustCord {
                 Act::SoundboardMute(uid) => self.toggle_soundboard_mute(uid),
                 Act::DisableVideo(uid) => self.toggle_user_video(uid),
                 Act::Focus(uid) => self.focus_camera(uid),
+                Act::Ring(channel, uid) => {
+                    self.ring_person(channel, uid);
+                    close = true;
+                }
+                Act::PopOutStream(uid) => {
+                    self.pop_out_stream(uid);
+                    close = true;
+                }
                 Act::MoveTo(uid, to) => {
                     if let Some((Some(g), from)) = place {
                         self.move_member(g, uid, from, to);

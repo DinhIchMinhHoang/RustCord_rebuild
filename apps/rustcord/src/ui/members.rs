@@ -172,7 +172,11 @@ impl RustCord {
                             x = gem.right();
                         }
                         if let Some(color_by_status) = platform_cfg {
-                            super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            x += if w > 0.0 { w + 5.0 } else { 0.0 };
+                        }
+                        if let Some(channel) = self.shown_voice(user.id, "showInMemberList") {
+                            self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);
                         }
                         if let Some(sub) = &sub {
                             sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
@@ -416,7 +420,7 @@ impl RustCord {
         });
         self.pins = Some((ch, at, None));
         self.pins_opened = self.ctx.cumulative_pass_nr();
-        (self.pins_next, self.pins_loading) = (None, false);
+        (self.pins_next, self.pins_loading, self.pins_failed) = (None, false, false);
         self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: None });
     }
 
@@ -521,13 +525,13 @@ impl RustCord {
                                     }
                                 });
                                 let left = scrolled.content_size.y - scrolled.state.offset.y - scrolled.inner_rect.height();
-                                load_more |= next.is_some() && !loading && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
+                                load_more |= next.is_some() && !loading && !self.pins_failed && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
                             }
                         }
                     });
             });
         if let (true, Some(before)) = (load_more, next) {
-            self.pins_loading = true;
+            (self.pins_loading, self.pins_failed) = (true, false);
             self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: Some(before) });
         }
         for a in actions {
@@ -764,7 +768,7 @@ impl RustCord {
     }
 
     /// Compact message preview used by pins and search results.
-    fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
+    pub(super) fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
         let t = &self.theme;
         Frame::none()
             .fill(t.bg_primary)

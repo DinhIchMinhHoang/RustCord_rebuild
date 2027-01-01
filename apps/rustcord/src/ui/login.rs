@@ -43,9 +43,12 @@ impl RustCord {
         });
         CentralPanel::default().frame(Frame::none().fill(t.bg_tertiary)).show(ctx, |ui| {
             let mut area = ui.max_rect();
-            // Adding an account: a bar that says so, whose × goes back to the running one.
-            let slow = self.login.slow_notice && self.login.notice.is_none();
-            let adding = self.adding_account && self.login.notice.is_none() && !slow;
+            // Adding an account: a bar that says so, whose × goes back to the
+            // running one, or to the saved ones.
+            let choosing = self.login.choose;
+            let back = self.adding_account || !choosing && self.account.is_none() && !self.accounts.list.is_empty();
+            let slow = self.login.slow_notice && self.login.notice.is_none() && !choosing;
+            let adding = back && self.login.notice.is_none() && !slow;
             let notice = self.login.notice.clone().or_else(|| {
                 let text = if slow {
                     "Discord's login page is taking a long time to load. If it stays empty, check that discord.com opens in your browser."
@@ -86,6 +89,9 @@ impl RustCord {
                         self.cancel_add_account();
                     } else {
                         self.login.notice = None;
+                        if back {
+                            self.choose_account();
+                        }
                     }
                 }
             }
@@ -118,6 +124,13 @@ impl RustCord {
                         }
                     }
                 }
+            }
+            if self.login.choose {
+                // (A page still open from "Add an account" goes.)
+                self.login.webview_rect = None;
+                self.retire_login_view();
+                self.choose_account_ui(ui, area);
+                return;
             }
             match self.login.open_error.clone() {
                 // WebView2 couldn't start: say so, and offer another go (and,

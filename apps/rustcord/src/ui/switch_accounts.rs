@@ -90,6 +90,44 @@ enum Action {
 }
 
 impl RustCord {
+    /// "Choose an account" in `area` of the login screen: the saved accounts,
+    /// and "Add an account" for Discord's login page.
+    pub(super) fn choose_account_ui(&mut self, ui: &mut Ui, area: Rect) {
+        let t = self.theme.clone();
+        let mut pick = None;
+        let mut add = false;
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(area), |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(48.0);
+                    ui.label(crate::style::bold(crate::i18n::tr("Choose an account")).size(24.0).color(t.header_primary));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new(crate::i18n::tr("Select an account to log in with or add a new one.")).size(16.0).color(t.header_secondary));
+                    ui.add_space(20.0);
+                    for a in &self.accounts.list {
+                        let (r, resp) = ui.allocate_exact_size(vec2((area.width() - 32.0).min(WINDOW_W - 48.0), 64.0), Sense::click());
+                        ui.painter().rect_filled(r, 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }));
+                        let av = Rect::from_min_size(pos2(r.left() + 16.0, r.center().y - 20.0), vec2(40.0, 40.0));
+                        let user = a.user();
+                        paint_avatar(ui, av, Some(user.avatar_or_default(80)), user.display_name());
+                        ui.painter().text(pos2(av.right() + 8.0, r.center().y), Align2::LEFT_CENTER, &a.username, bold_font(16.0), t.header_primary);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            pick = Some(a.id);
+                        }
+                        ui.add_space(8.0);
+                    }
+                    ui.add_space(8.0);
+                    add = super::button::Button::secondary("Add an account").show(ui, &t).clicked();
+                });
+            });
+        });
+        if let Some(id) = pick {
+            self.switch_account(id);
+        } else if add {
+            self.open_add_account();
+        }
+    }
+
     pub fn open_manage_accounts(&mut self) {
         self.account_menu = None;
         self.manage_accounts = Some(ManageAccounts::default());
@@ -210,7 +248,7 @@ impl RustCord {
             }
             Some(Action::LogOut(id)) => {
                 if active == Some(id) {
-                    // The next saved account takes over (or the login page shows).
+                    // "Choose an account" shows (or the login page).
                     self.manage_accounts = None;
                     self.logout();
                 } else {

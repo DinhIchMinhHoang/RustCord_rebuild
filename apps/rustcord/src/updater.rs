@@ -520,7 +520,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         ctx.request_repaint();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
+    let Ok(client) = discord::trust::client().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
     if let Some(install) = install {
         install.clean_up();
     }

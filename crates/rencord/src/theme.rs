@@ -31,18 +31,20 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_secondary_alt", "User panel", &["--background-secondary-alt", "--bg-base-tertiary"]),
     ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary"]),
     ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay"]),
-    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint"]),
-    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong"]),
+    ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint", "--background-mod-normal", "--background-mod-subtle"]),
+    ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong", "--background-mod-strong"]),
     ("bg_message_hover", "Hovered message", &["--background-message-hover"]),
     ("bg_mentioned", "Mentioned message", &["--background-mentioned"]),
     ("bg_message", "Message", &[]),
-    ("bg_card", "Embeds", &[]),
-    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--bg-base-secondary"]),
+    ("bg_card", "Embeds", &["--card-background-default"]),
+    ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--input-background-default", "--bg-base-secondary"]),
     ("text_normal", "Text", &["--text-normal", "--text-default", "--normal-text"]),
     ("text_muted", "Muted text", &["--text-muted", "--muted-text"]),
     ("header_primary", "Headings", &["--header-primary", "--text-strong"]),
     ("header_secondary", "Subheadings", &["--header-secondary", "--text-subtle"]),
-    ("interactive_normal", "Channel names", &["--interactive-normal", "--interactive-icon-default"]),
+    ("channel_default", "Unselected channels", &["--channels-default"]),
+    ("border_subtle", "Borders", &["--border-subtle", "--border-faint"]),
+    ("interactive_normal", "Channel names",&["--interactive-normal", "--interactive-icon-default"]),
     ("interactive_hover", "Hovered channel", &["--interactive-hover", "--interactive-icon-hover"]),
     ("interactive_active", "Selected channel", &["--interactive-active", "--interactive-icon-active"]),
     ("interactive_muted", "Muted channel", &["--interactive-muted"]),
@@ -392,7 +394,7 @@ fn collect_fonts(css: &str, vars: &HashMap<String, String>) -> Fonts {
     });
     let var = |names: &[&str]| names.iter().find_map(|n| vars.get(*n)).cloned();
     let list = |value: Option<String>| value.map(|v| families(&resolve(&v, vars, 0))).unwrap_or_default();
-    Fonts { text: list(every.or_else(|| var(&["--font-primary", "--font-display"])).or(root)), code: list(var(&["--font-code"])) }
+    Fonts { text: list(every.or_else(|| var(&["--font-primary", "--font-display", "--font"])).or(root)), code: list(var(&["--font-code", "--code-font"])) }
 }
 
 /// `"Fira Sans", Arial, sans-serif` → its families, unquoted. At most 16,
@@ -617,6 +619,47 @@ impl<'a> Calc<'a> {
     }
 }
 
+/// The CSS named colours themes use for their text and panels.
+const NAMED_COLORS: &[(&str, [u8; 3])] = &[
+    ("white", [255, 255, 255]),
+    ("black", [0, 0, 0]),
+    ("lightgray", [211, 211, 211]),
+    ("lightgrey", [211, 211, 211]),
+    ("silver", [192, 192, 192]),
+    ("darkgray", [169, 169, 169]),
+    ("darkgrey", [169, 169, 169]),
+    ("gray", [128, 128, 128]),
+    ("grey", [128, 128, 128]),
+    ("dimgray", [105, 105, 105]),
+    ("dimgrey", [105, 105, 105]),
+    ("gainsboro", [220, 220, 220]),
+    ("whitesmoke", [245, 245, 245]),
+    ("red", [255, 0, 0]),
+    ("green", [0, 128, 0]),
+    ("blue", [0, 0, 255]),
+    ("yellow", [255, 255, 0]),
+    ("orange", [255, 165, 0]),
+    ("purple", [128, 0, 128]),
+    ("pink", [255, 192, 203]),
+    ("aqua", [0, 255, 255]),
+    ("cyan", [0, 255, 255]),
+    ("lime", [0, 255, 0]),
+    ("navy", [0, 0, 128]),
+    ("teal", [0, 128, 128]),
+    ("maroon", [128, 0, 0]),
+    ("olive", [128, 128, 0]),
+    ("fuchsia", [255, 0, 255]),
+    ("magenta", [255, 0, 255]),
+    ("crimson", [220, 20, 60]),
+    ("gold", [255, 215, 0]),
+    ("coral", [255, 127, 80]),
+    ("salmon", [250, 128, 114]),
+    ("indigo", [75, 0, 130]),
+    ("violet", [238, 130, 238]),
+    ("brown", [165, 42, 42]),
+    ("rebeccapurple", [102, 51, 153]),
+];
+
 /// Parse a CSS color. Supports hex, rgb[a](), hsl[a]() (both comma and space
 /// syntax, with `/ alpha`, and relative colours: `hsl(from #2780e6 h s l / .5)`)
 /// and a few keywords.
@@ -640,17 +683,19 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if s == "transparent" {
+        return Some([0, 0, 0, 0]);
+    }
+    if let Some((_, [r, g, b])) = NAMED_COLORS.iter().find(|(name, _)| *name == s) {
+        return Some([*r, *g, *b, 255]);
     }
 
     let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
-    let args: Vec<&str> = s[open + 1..close]
+    // (None when that `)` comes before the `(`.)
+    let inside = s.get(open + 1..close)?;
+    let args: Vec<&str> = inside
         .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
         .filter(|a| !a.is_empty())
         .collect();
@@ -777,6 +822,11 @@ fn parse_alpha(a: &str) -> Option<u8> {
 }
 
 fn parse_hex(hex: &str) -> Option<Rgba> {
+    // (A theme can write anything here: `hex` is only cut between letters
+    // when each is one byte.)
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
     let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
     let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
     match hex.len() {

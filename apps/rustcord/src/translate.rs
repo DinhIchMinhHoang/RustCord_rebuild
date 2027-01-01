@@ -570,7 +570,7 @@ fn fetch(pair: (&'static str, &'static str), net: &mut Net, send: &dyn Fn(State)
 fn network(net: &mut Net) -> Result<&(tokio::runtime::Runtime, reqwest::Client), String> {
     if net.is_none() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(10 * 60)).user_agent("RustCord").build().map_err(|e| e.to_string())?;
+        let client = discord::trust::client().timeout(Duration::from_secs(10 * 60)).user_agent("RustCord").build().map_err(|e| e.to_string())?;
         *net = Some((runtime, client));
     }
     Ok(net.as_ref().expect("made above"))

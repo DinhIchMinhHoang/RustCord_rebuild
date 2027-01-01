@@ -14,6 +14,7 @@ mod member_count;
 mod message_logger;
 pub mod message_select;
 pub mod mic_soundboard;
+pub mod quest_helper;
 mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
@@ -29,6 +30,9 @@ pub mod translate;
 pub mod ui_plugins;
 mod unindent;
 pub mod voice_messages;
+pub mod user_voice_show;
+pub mod voice_effects;
+pub mod volume_booster;
 
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
@@ -95,5 +99,9 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
+        Box::new(volume_booster::VolumeBooster),
+        Box::new(voice_effects::VoiceEffects),
+        Box::new(user_voice_show::UserVoiceShow),
+        Box::new(quest_helper::QuestHelper),
     ]
 }

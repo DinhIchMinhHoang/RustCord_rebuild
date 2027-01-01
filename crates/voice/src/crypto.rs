@@ -471,6 +471,13 @@ pub(crate) struct Dave {
     epochs: u16,
     identity: Arc<Identity>,
     pending_commit: Option<Vec<u8>>,
+    /// Somebody agreed to watch this stream without DAVE, should Discord run it that way.
+    agreed_plain: bool,
+    /// This stream runs without DAVE: media carries only the transport encryption.
+    /// Kept apart from the MLS state, so an empty session can never pass for a secured one.
+    transport_only: bool,
+    /// A Stage's audience is not held to the group size.
+    stage: bool,
 }
 impl Dave {
     /// `peer` restricts a one-to-one DM to exactly two members; `None` follows the
@@ -501,10 +508,48 @@ impl Dave {
             epochs: 0,
             identity,
             pending_commit: None,
+            agreed_plain: false,
+            transport_only: false,
+            stage: false,
         })
     }
+    pub fn for_stage(mut self, stage: bool) -> Self {
+        self.stage = stage;
+        self
+    }
+    pub fn agreed_plain(mut self, agreed: bool) -> Self {
+        self.agreed_plain = agreed;
+        self
+    }
+    /// Discord chose DAVE version 0 for this connection. Only a stream may go on without
+    /// end-to-end encryption, once its viewer agreed to that; everywhere else this ends
+    /// the connection.
+    pub fn enter_transport_only(&mut self) -> Result<(), &'static str> {
+        if !self.agreed_plain {
+            return Err("Required DAVE version 1 encryption was not negotiated");
+        }
+        self.transport_only = true;
+        self.ready = true;
+        self.waiting = false;
+        Ok(())
+    }
+    pub fn transport_only(&self) -> bool {
+        self.transport_only
+    }
+    /// Without DAVE there is no group to check a speaker against: the voice server's
+    /// SSRC announcements alone say who is talking.
     pub fn contains(&self, user: u64) -> bool {
-        self.participants.contains(&user)
+        self.transport_only || self.participants.contains(&user)
+    }
+    /// Media may be sent: the keys are there and are not about to change.
+    pub fn can_send(&self) -> bool {
+        self.ready && !self.transitioning() && (self.transport_only || self.session.is_ready())
+    }
+    pub fn decrypt(&mut self, user: u64, media: davey::MediaType, data: &[u8]) -> Option<Vec<u8>> {
+        if self.transport_only {
+            return Some(data.to_vec());
+        }
+        self.session.decrypt(user, media, data).ok()
     }
     /// Only this device remains announced in the call.
     pub fn alone(&self) -> bool {
@@ -526,7 +571,8 @@ impl Dave {
             .is_some_and(|ids| ids.contains(&user))
     }
     pub fn connect(&mut self, users: &[u64]) -> Result<bool, &'static str> {
-        if users.len() > MAX_PARTICIPANTS
+        let limit = if self.stage { usize::MAX } else { MAX_PARTICIPANTS };
+        if users.len() > limit
             || users.iter().any(|user| {
                 *user == 0
                     || self
@@ -536,10 +582,13 @@ impl Dave {
         {
             return Err("Voice participants do not match this call");
         }
+        if self.transport_only {
+            return Ok(false);
+        }
         let mut next = self.participants.clone();
         for user in users {
             if !next.contains(user) {
-                if next.len() == MAX_PARTICIPANTS {
+                if next.len() >= limit {
                     return Err("Voice channel exceeds the participant limit");
                 }
                 next.push(*user);
@@ -565,6 +614,9 @@ impl Dave {
     pub fn disconnect(&mut self, user: u64) -> Result<bool, &'static str> {
         if user == self.own {
             return Err("Discord removed this device from the call");
+        }
+        if self.transport_only {
+            return Ok(false);
         }
         let before = self.participants.len() + self.announced.len();
         // The MLS group keeps them until Discord's removal commit; pruned afterwards.
@@ -862,6 +914,21 @@ impl Drop for Dave {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_stage_audience_may_outgrow_the_group_limit() {
+        let crowd: Vec<u64> = (1..=MAX_PARTICIPANTS as u64 + 1).collect();
+        assert!(Dave::new(1, None, 3).unwrap().connect(&crowd).is_err());
+        assert!(Dave::new(1, None, 3).unwrap().for_stage(true).connect(&crowd).unwrap());
+    }
+    #[test]
+    fn only_an_agreed_stream_may_go_without_dave() {
+        let opus = b"synthetic opus";
+        assert!(Dave::new(1, None, 3).unwrap().agreed_plain(false).enter_transport_only().is_err());
+        let mut stream = Dave::new(1, None, 3).unwrap().agreed_plain(true);
+        assert!(!stream.can_send() && stream.decrypt(9, davey::MediaType::VIDEO, opus).is_none());
+        stream.enter_transport_only().unwrap();
+        assert_eq!(stream.decrypt(9, davey::MediaType::VIDEO, opus).unwrap(), opus);
+    }
     use openmls::prelude::{OpenMlsProvider, ProtocolVersion};
     #[test]
     fn proposals_before_local_group_are_ignored_without_weakening_later_validation() {

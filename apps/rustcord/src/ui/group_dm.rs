@@ -5,7 +5,7 @@
 use super::{paint_avatar, paint_status_dot};
 use super::button::{Alert, Button, Size};
 use super::guild_menu::{draw_menu, item, Row};
-use super::profile_editor::{pick_picture, Picture};
+use super::profile_editor::{pick_picture, preview_picture, Picture};
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, rgba};
@@ -26,7 +26,7 @@ const CREATE_TAG: &str = "group-dm-create";
 const ADMIN_TAG: &str = "group-dm-admin";
 
 pub enum GroupAdmin {
-    Edit { channel: Id, original: String, name: String, icon: Option<Option<Picture>>, focus: bool, discard: bool },
+    Edit { channel: Id, original: String, name: String, icon: Option<Option<Picture>>, crop: Option<super::crop::Crop>, focus: bool, discard: bool },
     Member { channel: Id, user: Id, at: egui::Pos2, opened: u64, action: Option<MemberAction> },
 }
 
@@ -205,7 +205,7 @@ impl RustCord {
     pub(super) fn open_group_edit(&mut self, channel: Id) {
         let Some(c) = self.store.channels.get(&channel).filter(|c| c.kind == channel_kind::GROUP_DM) else { return };
         let original = c.name.clone().unwrap_or_default();
-        self.group_admin = Some(GroupAdmin::Edit { channel, name: original.clone(), original, icon: None, focus: true, discard: false });
+        self.group_admin = Some(GroupAdmin::Edit { channel, name: original.clone(), original, icon: None, crop: None, focus: true, discard: false });
     }
 
     pub(super) fn group_admin_ui(&mut self, ctx: &egui::Context) {
@@ -236,7 +236,14 @@ impl RustCord {
                     *discard = false;
                 }
             }
-            GroupAdmin::Edit { original, name, icon, focus, discard, .. } => {
+            // "Edit Image" stands alone, so its Escape and Enter reach only it.
+            GroupAdmin::Edit { crop, icon, .. } if crop.is_some() => {
+                if let Some(upload) = super::crop::Crop::show(crop, ctx, t) {
+                    forget_preview(ctx, icon);
+                    *icon = Some(Some(preview_picture(ctx, upload)));
+                }
+            }
+            GroupAdmin::Edit { original, name, icon, crop, focus, discard, .. } => {
                 let has_icon = c.icon.as_ref().is_some_and(|h| !h.is_empty());
                 let changed = name != original || icon.is_some();
                 let mut enter = false;
@@ -258,10 +265,7 @@ impl RustCord {
                         ui.painter().circle_filled(pencil, 13.0, t.header_primary);
                         ui.painter().text(pencil, Align2::CENTER_CENTER, icon::EDIT, icon_font(14.0), t.bg_primary);
                         if pick.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("Edit Group Icon")).clicked() {
-                            if let Some(picture) = pick_picture(ctx) {
-                                forget_preview(ctx, icon);
-                                *icon = Some(Some(picture));
-                            }
+                            *crop = pick_picture(1.0);
                         }
                         ui.add_space(8.0);
                         if remove && Button::critical("Remove Icon").size(Size::Sm).show(ui, t).clicked() {

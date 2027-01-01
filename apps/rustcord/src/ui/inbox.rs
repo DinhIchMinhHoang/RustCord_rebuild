@@ -188,6 +188,9 @@ pub struct Inbox {
     pub mentions: Option<Result<Vec<Message>, String>>,
     mentions_more: bool,
     mentions_loading: bool,
+    /// The next page didn't load: it isn't asked for again until you have
+    /// scrolled away from the end and back.
+    mentions_failed: bool,
     unreads: Option<Vec<UnreadCard>>,
     /// The channel whose previews are loading (one at a time).
     unread_loading: Option<Id>,
@@ -230,6 +233,7 @@ impl Inbox {
             mentions: None,
             mentions_more: false,
             mentions_loading: false,
+            mentions_failed: false,
             unreads: None,
             unread_loading: None,
             undo: Vec::new(),
@@ -366,6 +370,7 @@ impl RustCord {
     pub fn mentions_loaded(&mut self, before: Option<Id>, result: Result<Vec<Message>, String>) {
         let Some(ib) = self.inbox.as_mut() else { return };
         ib.mentions_loading = false;
+        ib.mentions_failed = result.is_err();
         match (before, result) {
             (Some(_), Ok(page)) => {
                 ib.mentions_more = page.len() >= 25;
@@ -843,13 +848,15 @@ impl RustCord {
             match tab {
                 Tab::Unreads => self.unreads_load_next(),
                 Tab::Mentions => {
-                    if self.inbox.as_ref().is_some_and(|ib| ib.mentions_more && !ib.mentions_loading) {
+                    if self.inbox.as_ref().is_some_and(|ib| ib.mentions_more && !ib.mentions_loading && !ib.mentions_failed) {
                         todo.push(Do::LoadMoreMentions);
                     }
                 }
                 Tab::Bookmarks if self.saved.pages == Pages::More && self.saved.fetched_pages => todo.push(Do::LoadMoreBookmarks),
                 _ => {}
             }
+        } else if let Some(ib) = self.inbox.as_mut() {
+            ib.mentions_failed = false;
         }
         if tab == Tab::Unreads && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Z)) {
             self.unread_undo();

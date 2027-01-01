@@ -700,6 +700,7 @@ async fn capture_target(
     if let Some(camera) = camera {
         log::info!("camera: reading {}", camera.describe());
     }
+    let mut shrink = super::adapt::Shrink::new(Instant::now());
     while let Some(&mode) = modes.get(mode_index) {
         mode_index += 1;
         if direct && mode.shares_gl_frames() {
@@ -743,8 +744,9 @@ async fn capture_target(
         let mut active_bitrate = bitrate
             .load(Ordering::Acquire)
             .clamp(250_000, settings.bit_rate());
+        let sent = shrink.apply(settings);
         let Ok(pipeline) = Capture::new(
-            settings,
+            sent,
             mode,
             active_bitrate,
             source,
@@ -762,13 +764,16 @@ async fn capture_target(
             },
         ) else {
             log::info!("{what}: {} is unavailable", mode.label());
+            if shrink.give_up() {
+                mode_index -= 1;
+            }
             continue;
         };
         log::info!(
             "{what}: capturing {}x{} at {} fps with {}",
-            settings.width,
-            settings.height,
-            settings.fps,
+            sent.width,
+            sent.height,
+            sent.fps,
             mode.label()
         );
         // The change being tried has started: what was shared before it is let go.
@@ -777,7 +782,7 @@ async fn capture_target(
         }
         preview
             .stats
-            .set_size(settings.width as usize, settings.height as usize);
+            .set_size(sent.width as usize, sent.height as usize);
         let mut software = None;
         let mut waiting_keyframe = true;
         let mut first_frame = None;
@@ -863,6 +868,9 @@ async fn capture_target(
                     break;
                 }
                 log::warn!("{what}: {} failed", mode.label());
+                if shrink.give_up() {
+                    mode_index -= 1;
+                }
                 break;
             }
             let wanted = bitrate
@@ -887,6 +895,14 @@ async fn capture_target(
                     active_bitrate = wanted;
                 }
             }
+            if camera.is_none()
+                && !waiting_keyframe
+                && shrink.tick(settings, wanted, Instant::now())
+            {
+                // Reopened like a window that was resized.
+                mode_index -= 1;
+                break;
+            }
             // The preview branch runs while the application shows it, and until the
             // first picture proves this capture works.
             let now = Instant::now();
@@ -901,7 +917,7 @@ async fn capture_target(
             if let Some(sample) = pipeline.preview.try_pull_sample(gst::ClockTime::ZERO) {
                 first_preview = None;
                 if preview_wanted.swap(false, Ordering::AcqRel) {
-                    let picture = capture::Preview::of(&sample, settings)?;
+                    let picture = capture::Preview::of(&sample, sent)?;
                     let mut filled = Ok(());
                     session
                         .publisher
@@ -941,10 +957,10 @@ async fn capture_target(
                     let (data, is_keyframe) = if mode == Mode::Software {
                         let encoder = match &mut software {
                             Some(encoder) => encoder,
-                            None => software.insert(encoder(settings, active_bitrate)?),
+                            None => software.insert(encoder(sent, active_bitrate)?),
                         };
                         let force = keyframe.swap(false, Ordering::AcqRel) || waiting_keyframe;
-                        capture::encode_i420(&sample, settings, encoder, force)?
+                        capture::encode_i420(&sample, sent, encoder, force)?
                     } else {
                         let buffer = sample
                             .buffer()
@@ -963,6 +979,7 @@ async fn capture_target(
                             !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT),
                         )
                     };
+                    shrink.encoded(data.len());
                     if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
                         let frame = EncodedFrame {
                             data,

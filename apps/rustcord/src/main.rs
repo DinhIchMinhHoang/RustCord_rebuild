@@ -126,6 +126,9 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     linux::init();
     diagnostics::close_other_instances();
+    // Before a program that started this one is gone from Windows' list (see `voice`).
+    #[cfg(windows)]
+    std::thread::spawn(voice::note_what_started_this);
     diagnostics::idle::start();
     i18n::init();
     // Before the network thread asks for WebView2's version.

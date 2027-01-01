@@ -592,12 +592,13 @@ pub(super) fn sticker_uri(ctx: &egui::Context, id: discord::model::Id, format: u
 pub(super) fn paint_sticker(ui: &Ui, rect: egui::Rect, id: discord::model::Id, format: u8, play: bool, tint: Option<Color32>) {
     match sticker_uri(ui.ctx(), id, format, rect.width(), play) {
         Some(uri) => {
-            let img = egui::Image::new(uri).show_loading_spinner(false).maintain_aspect_ratio(true);
+            let img = egui::Image::new(uri).show_loading_spinner(false);
             let img = match tint {
                 Some(c) => img.tint(c),
                 None => img,
             };
-            img.paint_at(ui, rect);
+            // (One that isn't square keeps its shape.)
+            super::paint_contained(ui, rect, img);
         }
         None => {
             ui.painter().rect_filled(rect, 8.0, overlay(0.04));
@@ -875,13 +876,19 @@ fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut V
     frame
 }
 
+/// A list of the GIF tab's, scrolled back to its top if asked.
+fn gif_list(id: impl std::hash::Hash, from_top: bool) -> ScrollArea {
+    let area = ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
+    if from_top { area.vertical_scroll_offset(0.0) } else { area }
+}
+
 /// Two-column masonry of GIFs. With `autoplay` (Discord's "Play GIFs when
 /// Discord is focused") every tile in view plays, as in Discord; otherwise
 /// tiles show a still and the hovered one plays once the pointer rests on
 /// it. The hovered tile gets a star (favourite) when `favs` is loaded.
 #[allow(clippy::too_many_arguments)]
-fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    ScrollArea::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
+fn masonry(ui: &mut Ui, t: &Theme, salt: &str, from_top: bool, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+    gif_list(("gif_grid", salt), from_top).show(ui, |ui| {
         let gap = 6.0;
         let col_w = ((ui.available_width() - gap) / 2.0).floor();
         let origin = ui.cursor().min;
@@ -957,8 +964,8 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
 /// The GIF picker's first page: Favourites, Trending and Discord's categories,
 /// each over a clip (`(still, clip)`) that plays like the grid's tiles.
 #[allow(clippy::too_many_arguments)]
-fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    ScrollArea::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
+fn gif_home(ui: &mut Ui, t: &Theme, from_top: bool, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+    gif_list("gif_home", from_top).show(ui, |ui| {
         let gap = 8.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
         let th = 110.0;
@@ -1032,6 +1039,15 @@ fn skeleton_in(ui: &mut Ui, rect: Rect) {
 /// Unicode emoji name ("thumbsup"), for Frequently Used.
 fn unicode_name(e: &str) -> &'static str {
     CATEGORIES.iter().flat_map(|(_, items)| items.iter()).find(|(emoji, _)| *emoji == e).map(|(_, n)| *n).unwrap_or("")
+}
+
+impl crate::features::GifPicker {
+    /// True if the list at `place` isn't the one drawn last.
+    fn goes_to(&mut self, place: (GifPage, String)) -> bool {
+        let another = self.place.as_ref() != Some(&place);
+        self.place = Some(place);
+        another
+    }
 }
 
 impl RustCord {
@@ -1332,6 +1348,10 @@ impl RustCord {
         let mut played = Vec::new();
         {
             let (Some(g), Some(p)) = (self.gif_picker.as_mut(), self.compose.expression.as_mut()) else { return };
+            // (The picker just opened.)
+            if focus {
+                g.place = None;
+            }
             let favs = self.compose.frecency.as_ref();
             let searching = page != GifPage::Favourites && (!g.search.trim().is_empty() || g.query.is_some());
 
@@ -1379,7 +1399,8 @@ impl RustCord {
                             let note = if q.is_empty() { crate::i18n::tr("No favourites yet: hover a GIF and click its star.") } else { crate::i18n::tr("No favourites match that search.") };
                             centred_note(ui, t, body, note);
                         } else {
-                            masonry(&mut bui, t, "favourites", &tiles, favs, autoplay, &mut action, &mut played);
+                            let from_top = g.goes_to((page, q));
+                            masonry(&mut bui, t, "favourites", from_top, &tiles, favs, autoplay, &mut action, &mut played);
                         }
                     }
                 }
@@ -1391,12 +1412,14 @@ impl RustCord {
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
-                        masonry(&mut bui, t, salt, &tiles, favs, autoplay, &mut action, &mut played);
+                        let from_top = g.goes_to((page, format!("{salt}/{}", g.query.as_deref().unwrap_or_default())));
+                        masonry(&mut bui, t, salt, from_top, &tiles, favs, autoplay, &mut action, &mut played);
                     }
                 }
             } else {
                 let fav_bg = favs.and_then(|f| f.favorite_gifs.first()).map(|g| (poster(&g.src), format!("{}#anim", g.src)));
-                gif_home(&mut bui, t, fav_bg, trending_bg, &cats, autoplay, &mut action, &mut played);
+                let from_top = g.goes_to((page, String::new()));
+                gif_home(&mut bui, t, from_top, fav_bg, trending_bg, &cats, autoplay, &mut action, &mut played);
             }
         }
 
@@ -1635,7 +1658,7 @@ impl RustCord {
         let mut search = std::mem::take(&mut p.sticker_search);
         let mut shown = p.sticker_hovered;
         let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search));
-        let (_, enter) = search_field(&mut sui, t, &mut search, "Find the perfect sticker", "stickers", focus);
+        let (changed, enter) = search_field(&mut sui, t, &mut search, "Find the perfect sticker", "stickers", focus);
 
         let fake = self.fake_nitro().is_some_and(|o| o.sticker_bypass);
         let sections = self.sticker_sections(channel, &search, fake);
@@ -1657,7 +1680,8 @@ impl RustCord {
             let mut collapsed: HashSet<u64> = ui.ctx().data(|d| d.get_temp(mem.with("collapsed"))).unwrap_or_default();
             let active: usize = ui.ctx().data(|d| d.get_temp(mem.with("active"))).unwrap_or(0);
             let mut rui = ui.new_child(UiBuilder::new().max_rect(rail_r));
-            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active);
+            // (A new search starts at the top; so does each opening.)
+            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or((changed || focus).then_some(0));
             let layout = grid_layout(&sections, grid_r.width(), 4, &collapsed);
             let mut gui = ui.new_child(UiBuilder::new().max_rect(grid_r));
             let (active, toggled, empty) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
@@ -2004,7 +2028,7 @@ impl RustCord {
             // (The "standard emoji" button below the rail was pressed last frame.)
             let pending: Option<usize> = ui.ctx().data_mut(|d| d.remove_temp(mem.with("jump")));
             // (A new search starts at the best answer, at the top.)
-            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or(pending).or(changed.then_some(0));
+            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or(pending).or((changed || focus).then_some(0));
             let cols = ((grid_r.width() / CELL).floor() as usize).max(6);
             let layout = grid_layout(&sections, grid_r.width(), cols, &collapsed);
             let mut gui = ui.new_child(UiBuilder::new().max_rect(grid_r));

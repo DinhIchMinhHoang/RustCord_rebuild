@@ -162,8 +162,6 @@ pub enum Command {
     FetchTextPreview(String),
     /// Quests + Orbs balance.
     FetchQuests,
-    /// Accept a quest (with its sealed traffic metadata), then refresh.
-    EnrollQuest { quest: Id, sealed: Option<String> },
     FetchShop,
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
@@ -175,7 +173,7 @@ pub enum Command {
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
     /// `gen` tags the call's events, so a replaced call's late events are ignored.
-    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id },
+    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool },
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
@@ -186,6 +184,9 @@ pub enum Command {
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
     /// mono 48 kHz samples, volume applied.
     VoiceMicSound(std::sync::Arc<[f32]>),
+    /// Live application audio for your outgoing voice (the MicSoundboard plugin):
+    /// (application, volume), or `None` to stop.
+    VoiceMicApp(Option<(String, f32)>),
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence. `share`: "Share your detected activities" is on.
     SpotifyPoll { share: bool, user: Id, fresh: bool },
@@ -861,6 +862,7 @@ fn load_client_identity() {
         Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in Chrome version"),
     }
     voice::set_user_agent(discord::fingerprint::user_agent());
+    voice::trust(discord::trust::local());
     crate::browser_locale::load();
 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -899,6 +901,19 @@ async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
     }
 }
 
+/// Start capturing the wanted application for the call's mic, reporting a failure as a toast.
+fn start_mic_app(call: Option<&voice::VoiceHandle>, wanted: &Option<(String, f32)>, em: &Emitter) -> Option<(String, voice::AppAudio)> {
+    let (call, (app, volume)) = (call?, wanted.as_ref()?);
+    match call.start_app_audio(app, *volume) {
+        Ok(audio) => Some((app.clone(), audio)),
+        Err(e) => {
+            log::warn!("voice: couldn't capture '{app}' for the mic: {e}");
+            em.emit(Event::Error(crate::i18n::trf("Couldn't capture audio from {app}: {e}", &[("app", app), ("e", &e)])));
+            None
+        }
+    }
+}
+
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
     #[cfg(windows)]
@@ -918,6 +933,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
+    let mut mic_app: Option<(String, voice::AppAudio)> = None;
+    let mut mic_app_wanted: Option<(String, f32)> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
@@ -1049,6 +1066,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
                 let (em2, http2, presence2) = (em.clone(), http.clone(), presence.clone());
+                let spotify2 = spotify_token.clone();
                 tokio::spawn(async move {
                     log::info!("gateway: connecting");
                     let emit = move |e: GatewayEvent| {
@@ -1064,6 +1082,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         if let GatewayEvent::Dispatch { name, data } = &e {
                             if name == "READY" {
                                 settings_from_ready(data, &presence2, &http2, &em2);
+                            }
+                            // Linked anew or unlinked: Spotify is looked up afresh.
+                            if name == "USER_CONNECTIONS_UPDATE" {
+                                http2.forget_spotify();
+                                if let Ok(mut c) = spotify2.lock() {
+                                    *c = None;
+                                }
                             }
                         }
                         em2.emit(Event::Gateway(e));
@@ -1297,19 +1322,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| format!("{e:#}"))));
                 });
             }
-            Command::EnrollQuest { quest, sealed } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    match http.enroll_quest(quest, sealed.as_deref()).await {
-                        Ok(()) => {
-                            // (The quest's card shows it's accepted.)
-                            let (quests, orbs) = tokio::join!(http.quests(), http.orb_balance());
-                            em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| format!("{e:#}"))));
-                        }
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the quest: {e}", &[("e", &format!("{e:#}"))]))),
-                    }
-                });
-            }
             Command::FetchShop => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
@@ -1344,8 +1356,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
-                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0 };
+            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage } => {
+                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage };
                 let em2 = em.clone();
                 let on_event = move |e| em2.emit(Event::Voice(gen, e));
                 let rt = tokio::runtime::Handle::current();
@@ -1380,6 +1392,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 feeds.set_wake(em.waker());
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
+                // The old capture pushes into the old call.
+                drop(mic_app.take());
+                mic_app = start_mic_app(call.as_ref(), &mic_app_wanted, &em);
             }
             Command::RpcUser(user) => {
                 if let Ok(mut u) = rpc_user.lock() {
@@ -1495,6 +1510,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceDisconnect => {
+                mic_app = None;
+                mic_app_wanted = None;
                 if let Some(c) = call.take() {
                     c.disconnect();
                 }
@@ -1656,6 +1673,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 suppressed = on;
                 if let Some(c) = &call {
                     c.set_self_mute(voice_where.is_some_and(|w| w.2) || on);
+                }
+            }
+            Command::VoiceMicApp(wanted) => {
+                mic_app_wanted = wanted;
+                match (&mic_app, &mic_app_wanted) {
+                    (Some((running, audio)), Some((app, volume))) if running == app => audio.set_volume(*volume),
+                    _ => {
+                        drop(mic_app.take());
+                        mic_app = start_mic_app(call.as_ref(), &mic_app_wanted, &em);
+                    }
                 }
             }
             Command::VoiceMicSound(sound) => {

@@ -470,6 +470,8 @@ pub struct MembersPage {
     pub error: Option<String>,
     /// Discord is still indexing the server: ask again then.
     pub retry_at: Option<Instant>,
+    /// How often this search was asked again for that.
+    retries: u8,
     /// Showing members RustCord already knew (member search failed).
     pub fallback: bool,
 }
@@ -492,6 +494,7 @@ impl MembersPage {
             exhausted: false,
             error: None,
             retry_at: None,
+            retries: 0,
             fallback: false,
         }
     }
@@ -1658,7 +1661,7 @@ impl RustCord {
         m.edited = None;
         m.loading = true;
         m.append = append;
-        m.retry_at = None;
+        m.retries = if m.retry_at.take().is_some() { m.retries + 1 } else { 0 };
         if !append {
             m.error = None;
         }
@@ -1675,15 +1678,21 @@ impl RustCord {
         self.api_results.retain(|k, _| !k.starts_with("gp:members:") || *k == current);
         let Some(result) = self.api_take(&current) else { return };
         let Some(gid) = self.guild_pages.members.as_ref().map(|m| m.guild) else { return };
-        match result {
+        let result = match result {
+            // "Index not yet available": Discord is indexing the server. It is
+            // asked again when it says, three times at most (as on the web).
             Ok(v) if v.get("members").is_none() && v["code"].as_u64() == Some(110_000) => {
-                // "Index not yet available": Discord is indexing the server.
-                let secs = v["retry_after"].as_f64().unwrap_or(5.0).clamp(1.0, 30.0);
-                if let Some(m) = self.guild_pages.members.as_mut() {
-                    m.retry_at = Some(Instant::now() + Duration::from_secs_f64(secs));
+                let Some(m) = self.guild_pages.members.as_mut() else { return };
+                if m.retries < 3 {
+                    let wait = Duration::from_secs_f64(v["retry_after"].as_f64().filter(|s| *s > 0.0).unwrap_or(5.0).clamp(1.0, 600.0));
+                    m.retry_at = Some(Instant::now() + wait);
+                    return ctx.request_repaint_after(wait);
                 }
-                ctx.request_repaint_after(Duration::from_secs_f64(secs));
+                Err(crate::i18n::tr("Discord is still indexing this server's members…").to_string())
             }
+            result => result,
+        };
+        match result {
             Ok(v) => {
                 // Remember who RustCord saw (names and colours elsewhere use it).
                 for m in v["members"].as_array().into_iter().flatten() {

@@ -81,7 +81,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         "Navigation",
         &[
             not_mac("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]),
-            not_mac("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]),
+            all("Navigate between servers", &[&[K::Mod, K::Text("1–9")]]),
+            not_mac("Navigate between channels",&[&[K::Alt, K::Up], &[K::Alt, K::Down]]),
             not_mac("Navigate forward and backward in page history", &[&[K::Alt, K::Left], &[K::Alt, K::Right]]),
             mac("Navigate forward and backward in page history", &[&[K::Mod, K::Text("[")], &[K::Mod, K::Text("]")]]),
             not_mac("Navigate between unread channels", &[&[K::Alt, K::Shift, K::Up], &[K::Alt, K::Shift, K::Down]]),
@@ -216,7 +217,11 @@ pub(crate) enum Action {
     QuickSwitcher,
     Settings,
     Combos,
+    /// Ctrl + F: search the open channel; with Shift, everywhere.
     Search,
+    SearchAll,
+    /// Ctrl + 1 to 9: that place in the server rail (1: Home).
+    ServerAt(usize),
     Back,
     Forward,
     ZoomIn,
@@ -334,6 +339,8 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         Key::Comma if plain => Action::Settings,
         Key::Slash | Key::Questionmark => Action::Combos,
         Key::F if plain => Action::Search,
+        Key::F => Action::SearchAll,
+        _ if plain && numbered_server(key).is_some() => Action::ServerAt(numbered_server(key)?),
         Key::OpenBracket if mac && plain => Action::Back,
         Key::CloseBracket if mac && plain => Action::Forward,
         Key::Plus | Key::Equals => Action::ZoomIn,
@@ -389,6 +396,17 @@ pub(super) fn other_dialog_up(ctx: &egui::Context) -> bool {
                 && m.area_rect(l.id).is_some_and(|r| r.contains_rect(screen))
         })
     })
+}
+
+/// Whether a menu, popout or dialog is up (as of the last frame, so also one
+/// that Escape has just closed).
+pub(super) fn popout_up(ctx: &egui::Context) -> bool {
+    let menu = |m: &egui::Memory| m.any_popup_open() || m.layer_ids().any(|l| l.order == Order::Foreground && m.areas().visible_last_frame(&l));
+    ctx.memory(menu) || other_dialog_up(ctx)
+}
+
+fn numbered_server(key: Key) -> Option<usize> {
+    [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9].iter().position(|k| *k == key)
 }
 
 /// The dance arrows' keys, left to right.
@@ -585,7 +603,7 @@ impl RustCord {
         }
     }
 
-    fn focus_search(&self, ctx: &egui::Context) {
+    fn focus_search(&mut self, ctx: &egui::Context, this_channel: bool) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
                 // (The Plugins page has a search of its own.)
@@ -602,8 +620,17 @@ impl RustCord {
             if !self.requests_open && self.store_page.is_none() && self.friends_tab != crate::features::FriendsTab::AddFriend {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("friends_search_edit")));
             }
-        } else if self.current_channel.is_some() && !self.guild_page_active() && !self.showing_call_view() {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("chat_search_input")));
+        } else if let Some(ch) = self.current_channel.filter(|_| !self.guild_page_active() && !self.showing_call_view()) {
+            let id = egui::Id::new("chat_search_input");
+            // A server's search starts at the open channel (`in:`), unless words are there already.
+            let channel = self.store.channels.get(&ch).filter(|c| this_channel && c.guild_id.is_some() && self.search_input.is_empty());
+            if let Some(name) = channel.map(|c| self.store.label(c)) {
+                self.search_input = super::search::channel_filter(&name);
+                let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(self.search_input.chars().count()))));
+                state.store(ctx, id);
+            }
+            ctx.memory_mut(|m| m.request_focus(id));
         }
     }
 
@@ -731,7 +758,19 @@ impl RustCord {
                         self.open_keyboard_combos(ctx);
                     }
                 }
-                Action::Search => self.focus_search(ctx),
+                Action::Search | Action::SearchAll => self.focus_search(ctx, act == Action::Search),
+                Action::ServerAt(index) => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                        if let Some(&place) = self.rail_places().get(index) {
+                            if place.is_none() && self.current_guild.is_none() {
+                                self.nav_to(None, None);
+                            } else {
+                                self.guild_pages.open = None;
+                                self.select_guild(place);
+                            }
+                        }
+                    }
+                }
                 Action::Back | Action::Forward => {
                     if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
                         self.navigate_history(act == Action::Forward);

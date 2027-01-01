@@ -289,14 +289,24 @@ pub struct VoicePrefs {
     pub message_previews_off: HashSet<u64>,
     /// "Don't ask again" ticked in the "Are you sure?" that hiding your own camera asks.
     pub skip_hide_own_video_alert: bool,
+    /// Ask before leaving one call for another.
+    pub warn_before_switch: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
+    /// Audio Mixer (0–100 %): the others' voices and watched streams.
+    pub voices_volume: f32,
+    pub streams_volume: f32,
+    /// A sound file of yours played through your mic when you join a server's voice
+    /// channel, in place of the Nitro entrance sound (empty: none).
+    pub entrance_file: String,
     /// How often you played each sound (the picker's "Frequently Used").
     pub sound_uses: std::collections::HashMap<u64, u32>,
     /// Input mode: Push to Talk (send only while `ptt_key` is held) instead of
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// Push to Talk's release delay (ms): how long you keep sending after letting go.
+    pub ptt_release_ms: u32,
     /// System > Custom Keybinds: Toggle Mute and Toggle Deafen (Windows), a
     /// virtual key (a mouse button too) with `overlay::MOD_*` modifier bits,
     /// as recorded by `hotkey::toggle_combo_pressed`; key 0: not set.
@@ -372,10 +382,15 @@ impl Default for VoicePrefs {
             show_non_video: true,
             message_previews_off: Default::default(),
             skip_hide_own_video_alert: false,
+            warn_before_switch: true,
             soundboard_volume: 100.0,
+            voices_volume: 100.0,
+            streams_volume: 100.0,
+            entrance_file: String::new(),
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            ptt_release_ms: crate::hotkey::RELEASE_DEFAULT_MS,
             toggle_mute_key: 0,
             toggle_mute_mods: 0,
             toggle_deafen_key: 0,
@@ -418,6 +433,7 @@ impl VoicePrefs {
         // (Keybinds, chat previews and the hide-camera question aren't voice settings.)
         self.message_previews_off = old.message_previews_off;
         self.skip_hide_own_video_alert = old.skip_hide_own_video_alert;
+        self.warn_before_switch = old.warn_before_switch;
         self.toggle_mute_key = old.toggle_mute_key;
         self.toggle_mute_mods = old.toggle_mute_mods;
         self.toggle_deafen_key = old.toggle_deafen_key;
@@ -445,7 +461,7 @@ impl VoicePrefs {
     /// A toggle keybind on the Push to Talk key (with or without modifiers):
     /// pressing it would also hold Push to Talk, so the toggle stays off.
     pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
-        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
+        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, mods)| key == self.ptt_key || crate::hotkey::second_key(mods) != 0 && crate::hotkey::second_key(mods) == self.ptt_key)
     }
 
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
@@ -501,6 +517,20 @@ pub struct DeviceChoice {
     pub name: Option<String>,
     pub label: String,
     pub selected: bool,
+}
+
+/// Whether to ask before moving from the `current` call to `target`; coming
+/// back from the server's inactive channel (`afk`) needs no question.
+fn ask_to_switch(current: Option<Id>, target: Id, afk: Option<Id>, warn: bool) -> bool {
+    warn && current.is_some_and(|from| from != target && Some(from) != afk)
+}
+
+/// The "Ring" / "Stop Ringing" row for someone in a DM call you're in.
+fn ring_label(me: Id, user: Id, recipient: bool, present: &[Id], ringing: &[Id]) -> Option<&'static str> {
+    if me == user || !recipient || present.contains(&user) {
+        return None;
+    }
+    Some(if ringing.contains(&user) { "Stop Ringing" } else { "Ring" })
 }
 
 /// What Discord's voice menus call the system's default device.
@@ -578,9 +608,11 @@ impl VoiceUi {
     /// Hand the preferences to running and future calls (cheap; fine while dragging).
     pub fn apply(&self) {
         voice::set_audio_settings(&self.prefs.audio());
+        voice::set_mix_volumes(self.prefs.voices_volume / 100.0, self.prefs.streams_volume / 100.0);
         voice::set_video_hardware_acceleration(self.prefs.video_hardware_acceleration);
         voice::set_fullscreen_fix(self.prefs.fullscreen_fix);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
+        crate::hotkey::set_release_delay(self.prefs.ptt_release_ms);
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
         use crate::hotkey::Toggle;
         let toggle = |which| self.prefs.toggle_key(which).filter(|_| !self.prefs.toggle_is_push_to_talk(which));
@@ -745,7 +777,7 @@ impl VoiceUi {
 
     /// Someone's "User Volume" (percent, 100 unless changed).
     pub fn user_volume(&self, user: Id) -> f32 {
-        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0)
+        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0).min(f32::from(voice::volume_limit()))
     }
 
     pub fn locally_muted(&self, user: Id) -> bool {
@@ -760,7 +792,7 @@ impl VoiceUi {
         self.prefs.disabled_videos.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
+    /// What the call plays them at (0.0–2.0, more with VolumeBooster): their volume, or 0 while muted for you.
     pub fn playback_gain(&self, user: Id) -> f32 {
         if self.locally_muted(user) {
             0.0
@@ -854,13 +886,35 @@ impl RustCord {
         self.api("call-check", reqwest::Method::GET, format!("/channels/{channel}/call"), None);
     }
 
+    /// Whether `user` can be rung (or stopped ringing) in your DM call.
+    pub(crate) fn ring_action(&self, user: Id) -> Option<(Id, &'static str)> {
+        let channel = self.voice.as_ref().filter(|v| v.guild.is_none())?.channel;
+        let recipient = self.store.channels.get(&channel)?.recipients.iter().any(|u| u.id == user);
+        let present = self.store.voice.get(&channel).map_or(&[][..], Vec::as_slice);
+        let ringing = self.calls.get(&channel).map_or(&[][..], |c| c.ringing.as_slice());
+        let label = ring_label(self.store.me_id()?, user, recipient, present, ringing)?;
+        if label == "Ring" && self.store.relationships.get(&user).is_some_and(|r| r.kind == 2) {
+            return None;
+        }
+        Some((channel, label))
+    }
+
+    pub(crate) fn ring_person(&mut self, channel: Id, user: Id) {
+        let Some((current, label)) = self.ring_action(user) else { return };
+        if current != channel || self.demo || crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+            return;
+        }
+        let action = if label == "Ring" { "ring" } else { "stop-ringing" };
+        self.api(&format!("call-{action}"), reqwest::Method::POST, format!("/channels/{channel}/call/{action}"), Some(serde_json::json!({ "recipients": [user.to_string()] })));
+    }
+
     /// Someone is calling: the DM whose call rings you (not one you're in or dismissed).
     pub fn incoming_call(&self) -> Option<Id> {
         let me = self.store.me_id()?;
         let in_voice = self.voice.as_ref().map(|v| v.channel);
         self.calls
             .iter()
-            .filter(|(channel, call)| call.ringing.contains(&me) && in_voice != Some(**channel) && !self.dismissed_calls.contains(*channel))
+            .filter(|(channel, call)| call.ringing.contains(&me) && !self.switching_to(**channel) && in_voice != Some(**channel) && !self.dismissed_calls.contains(*channel))
             .map(|(channel, _)| *channel)
             .min()
     }
@@ -869,7 +923,9 @@ impl RustCord {
     pub fn accept_call(&mut self, channel: Id) {
         self.dismissed_calls.remove(&channel);
         self.join_voice(channel);
-        self.open_call_view();
+        if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
+            self.open_call_view();
+        }
     }
 
     /// Decline: Discord stops ringing this account (the call itself goes on).
@@ -943,6 +999,7 @@ impl RustCord {
                     self.api("call-ring", reqwest::Method::POST, format!("/channels/{channel}/call/ring"), Some(serde_json::json!({ "recipients": null })));
                 }
                 Some(v) if v.channel == channel => {}
+                _ if self.switching_to(channel) => {}
                 _ => self.ring_when_connected = None,
             }
         }
@@ -955,6 +1012,7 @@ impl RustCord {
                     }
                 }
                 Some(v) if v.channel == channel => {}
+                _ if self.switching_to(channel) => {}
                 _ => self.camera_when_connected = None,
             }
         }
@@ -1077,9 +1135,27 @@ impl RustCord {
         }
     }
 
+    /// VoiceEffects and VolumeBooster: hand the voice engine what their settings say.
+    pub fn apply_audio_plugins(&mut self) {
+        use rencord::plugins::{voice_effects, volume_booster};
+        let e = self.rencord.enabled(voice_effects::ID).map(|p| voice_effects::options(&p.settings)).unwrap_or_default();
+        voice::set_voice_effects(voice::VoiceEffects { eq: e.eq, pitch: e.pitch, echo: e.echo, robot: e.robot, radio: e.radio });
+        let limit = self.rencord.enabled(volume_booster::ID).map_or(200, |p| volume_booster::highest(&p.settings.text("highestVolume")));
+        if limit == voice::volume_limit() {
+            return;
+        }
+        voice::set_volume_limit(limit);
+        // Saved volumes above the old ceiling (or the new one) apply to the running call at once.
+        let people: Vec<u64> = self.voice_ui.prefs.user_volumes.keys().copied().collect();
+        for user in people {
+            self.backend.send(Command::VoiceUserVolume { user: Id(user), volume: self.voice_ui.playback_gain(Id(user)) });
+        }
+        self.reapply_watch_volumes();
+    }
+
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
-        let percent = percent.clamp(0.0, 200.0);
+        let percent = percent.clamp(0.0, f32::from(voice::volume_limit()));
         if (percent - 100.0).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
@@ -1120,6 +1196,43 @@ impl RustCord {
     /// Join (or switch to) a voice channel. Clicking the channel you're
     /// already in opens the call view.
     pub fn join_voice(&mut self, channel: Id) {
+        self.join_voice_inner(channel, false);
+    }
+
+    pub(crate) fn switching_to(&self, channel: Id) -> bool {
+        self.switch_voice.is_some_and(|(_, to, _)| to == channel)
+    }
+
+    /// Discord's "Switch Channels" question, while one waits for its answer.
+    pub(crate) fn switch_voice_ui(&mut self, ctx: &egui::Context) {
+        let Some((from, to, mut skip)) = self.switch_voice else { return };
+        if self.voice.as_ref().map(|v| v.channel) != Some(from) || !self.store.channels.contains_key(&to) {
+            self.switch_voice = None;
+            return;
+        }
+        let name = self.store.channel_name(to);
+        let text = crate::i18n::trf("Looks like you're in another voice channel. Are you sure you want to switch to {channel}?", &[("channel", &name)]);
+        let button = crate::ui::button::Button::primary("Switch");
+        let answer = crate::ui::button::Alert::new("switch_voice", crate::i18n::tr("Switch Channels"), button).subtitle(&text).enter_confirms().show(ctx, &self.theme, |ui| {
+            ui.checkbox(&mut skip, crate::i18n::tr("Don't ask again"));
+        });
+        self.switch_voice = None;
+        if answer.confirm {
+            if skip {
+                self.voice_ui.prefs.warn_before_switch = false;
+                self.voice_ui.changed();
+            }
+            let watching_call = self.current_channel == Some(from);
+            self.join_voice_inner(to, true);
+            if self.voice.as_ref().is_some_and(|v| v.channel == to && (v.guild.is_none() || watching_call)) {
+                self.open_call_view();
+            }
+        } else if !answer.cancel {
+            self.switch_voice = Some((from, to, skip));
+        }
+    }
+
+    fn join_voice_inner(&mut self, channel: Id, confirmed: bool) {
         // The screenshot aid never touches the account's real voice connection.
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             log::info!("voice: RUSTCORD_DEV_CALL is set; not joining {channel}");
@@ -1128,7 +1241,8 @@ impl RustCord {
         // People you blocked or ignored are there: Discord asks first (not in
         // a server you're only previewing, which can't be joined anyway).
         let previewing = self.store.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.store.lurking.contains(&g));
-        if !previewing && self.voice_warning_stops(channel) {
+        // (Already answered, when the switch question was.)
+        if !confirmed && !previewing && self.voice_warning_stops(channel) {
             return;
         }
         if self.demo {
@@ -1141,8 +1255,6 @@ impl RustCord {
         }
         // (Picking a voice channel is using Discord, for being away.)
         crate::presence::active();
-        // (A Stage's audience sends nothing from the mic, from the start.)
-        self.stage_ui_joining(channel);
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         // A server you're previewing can't be talked in (Discord's client
         // allows a lurker no Connect).
@@ -1154,6 +1266,16 @@ impl RustCord {
             self.open_call_view();
             return;
         }
+        if let Some(v) = &self.voice {
+            let afk = guild.and_then(|g| self.store.guilds.get(&g)).and_then(|g| g.guild.afk_channel_id);
+            if !confirmed && ask_to_switch(v.connected.then_some(v.channel), channel, afk, self.voice_ui.prefs.warn_before_switch) {
+                self.switch_voice = Some((v.channel, channel, false));
+                return;
+            }
+        }
+        self.switch_voice = None;
+        // (A Stage's audience sends nothing from the mic, from the start.)
+        self.stage_ui_joining(channel);
         if self.voice.is_some() {
             // Streams belong to the channel you're leaving.
             self.end_streams();
@@ -1474,7 +1596,9 @@ impl RustCord {
         v.gen = next_gen();
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
-        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel });
+        let (gen, channel) = (v.gen, v.channel);
+        let stage = self.is_stage(channel);
+        self.backend.send(Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage });
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer

@@ -53,6 +53,20 @@ impl Mixer {
         });
         Ok(())
     }
+    /// Free a decoder for `user` when all are taken (a Stage's audience can outnumber
+    /// them): first one that never played anything, else one that is quiet now.
+    pub fn make_room(&mut self, user: u64) {
+        if self.speakers.len() < MAX_PARTICIPANTS - 1 || self.speakers.iter().any(|s| s.user == user) {
+            return;
+        }
+        let spare = self
+            .speakers
+            .iter()
+            .position(|s| s.length == 0 && s.activity == 0)
+            .or_else(|| self.speakers.iter().position(|s| s.activity == 0))
+            .unwrap_or(0);
+        self.speakers.remove(spare);
+    }
     pub fn remove(&mut self, user: u64) {
         self.speakers.retain(|s| s.user != user);
     }
@@ -102,13 +116,14 @@ impl Mixer {
         let mut output = [0.0; 960];
         let mut active = false;
         let mut heard = false;
+        let limit = crate::volume_limit();
         for speaker in &mut self.speakers {
             let gain = f32::from(
                 volumes
                     .iter()
                     .take(64)
                     .find(|(user, _)| *user == speaker.user)
-                    .map_or(100, |(_, percent)| (*percent).min(200)),
+                    .map_or(100, |(_, percent)| (*percent).min(limit)),
             ) / 100.0;
             let mut energy = 0.0;
             let mut filled = 0;
@@ -161,9 +176,10 @@ impl Mixer {
             speaker.activity = crate::activity::hold(energy, speaker.activity);
         }
         // Many people talking at once are hard-limited, not compressed.
-        output
-            .iter_mut()
-            .for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
+        // (Boosted, the speaker's limiter does it after streams and output volume.)
+        if limit == 200 {
+            output.iter_mut().for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
+        }
         (active.then_some(output), heard)
     }
 }

@@ -1,8 +1,8 @@
-//! Discord sometimes answers a request with "captcha required", served by hCaptcha or
-//! Cloudflare Turnstile. This shows that challenge for the person to solve: the
-//! service's own widget in an embedded webview (WebView2), locked down like the login
-//! page. RustCord never solves anything itself; it only carries the widget's answer
-//! back to Discord with the request.
+//! Discord sometimes answers a request with "captcha required", served by hCaptcha,
+//! Cloudflare Turnstile or Google's reCAPTCHA. This shows that challenge for the person
+//! to solve: the service's own widget in an embedded webview (WebView2), locked down like
+//! the login page. RustCord never solves anything itself; it only carries the widget's
+//! answer back to Discord with the request.
 //!
 //! The page is incognito and never sees the account's token: it is Discord's
 //! `robots.txt` (so the widget runs on discord.com, the host the site key belongs to)
@@ -19,6 +19,10 @@ use wry::{WebContext, WebView, WebViewBuilder};
 pub enum Service {
     HCaptcha,
     Turnstile,
+    /// The box to tick.
+    Recaptcha,
+    /// No box of its own: it looks at the page and answers, so RustCord puts a button first.
+    RecaptchaEnterprise,
 }
 
 impl Service {
@@ -26,9 +30,14 @@ impl Service {
         match self {
             Self::HCaptcha => "hCaptcha",
             Self::Turnstile => "Cloudflare Turnstile",
+            Self::Recaptcha | Self::RecaptchaEnterprise => "reCAPTCHA",
         }
     }
 }
+
+/// The key Discord's client uses for a reCAPTCHA that names none, as for the one an
+/// account has to solve before it goes on ("Verification Required").
+const RECAPTCHA_KEY: &str = "6Lef5iQTAAAAAKeIvIY-DeexoO3gj7ryl9rLMEnn";
 
 /// What Discord's "captcha required" reply asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,31 +47,41 @@ pub struct Challenge {
     pub rqdata: Option<String>,
     pub rqtoken: Option<String>,
     pub session_id: Option<String>,
+    /// What it is for, as Discord calls it (reCAPTCHA Enterprise is told).
+    pub flow: Option<String>,
 }
 
 impl Challenge {
     /// Read the challenge out of a failed request's error text (Discord's JSON reply
-    /// follows the status). `None` unless it is an hCaptcha or Turnstile challenge
-    /// (Discord's reCAPTCHA ones aren't shown).
+    /// follows the status). `None` unless it asks for a captcha RustCord knows.
     pub fn from_error(error: &str) -> Option<Self> {
         let json = &error[error.find('{')?..];
-        Self::read(&serde_json::from_str(json).ok()?)
+        let v: serde_json::Value = serde_json::from_str(json).ok()?;
+        // Other errors are JSON too, and must not read as a reCAPTCHA that names nothing.
+        let captcha = ["captcha_key", "captcha_sitekey", "captcha_service"].iter().any(|k| !v[*k].is_null());
+        Self::read(&v).filter(|_| captcha)
     }
 
-    /// The same, from the reply itself.
+    /// The same, from a reply that wants a captcha.
     pub fn read(v: &serde_json::Value) -> Option<Self> {
+        let text = |k: &str| v[k].as_str().filter(|text| !text.is_empty()).map(String::from);
+        let sitekey = text("captcha_sitekey");
         let service = match v["captcha_service"].as_str() {
-            None | Some("hcaptcha") => Service::HCaptcha,
+            Some("hcaptcha") => Service::HCaptcha,
             Some("turnstile") => Service::Turnstile,
+            Some("recaptcha") => Service::Recaptcha,
+            Some("recaptcha_enterprise") => Service::RecaptchaEnterprise,
             Some(_) => return None,
+            None if sitekey.is_some() => Service::HCaptcha,
+            None => Service::Recaptcha,
         };
-        let sitekey = v["captcha_sitekey"].as_str()?.to_string();
+        let recaptcha = matches!(service, Service::Recaptcha | Service::RecaptchaEnterprise);
+        let sitekey = sitekey.or_else(|| recaptcha.then(|| RECAPTCHA_KEY.into()))?;
         // A site key goes into the page's script: only the characters one is made of.
-        if sitekey.is_empty() || sitekey.len() > 64 || !sitekey.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if sitekey.len() > 64 || !sitekey.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return None;
         }
-        let text = |k: &str| v[k].as_str().map(String::from);
-        Some(Self { service, sitekey, rqdata: text("captcha_rqdata"), rqtoken: text("captcha_rqtoken"), session_id: text("captcha_session_id") })
+        Some(Self { service, sitekey, rqdata: text("captcha_rqdata"), rqtoken: text("captcha_rqtoken"), session_id: text("captcha_session_id"), flow: text("user_flow") })
     }
 }
 
@@ -82,6 +101,17 @@ fn https_host(value: &str) -> Option<String> {
 fn allowed_navigation(value: &str) -> bool {
     match https_host(value) {
         Some(h) => h == "discord.com" || h == "hcaptcha.com" || h.ends_with(".hcaptcha.com") || h == "challenges.cloudflare.com",
+        None => value == "about:blank",
+    }
+}
+
+/// [`allowed_navigation`], and Google's reCAPTCHA pages for its own challenges only.
+fn allowed_for(service: Service, value: &str) -> bool {
+    if !matches!(service, Service::Recaptcha | Service::RecaptchaEnterprise) {
+        return allowed_navigation(value);
+    }
+    match https_host(value) {
+        Some(h) => matches!(h.as_str(), "discord.com" | "recaptcha.net" | "www.recaptcha.net" | "www.google.com" | "recaptcha.google.com"),
         None => value == "about:blank",
     }
 }
@@ -133,6 +163,35 @@ fn widget(challenge: &Challenge, capability: &str) -> (&'static str, String) {
                 sitekey = challenge.sitekey,
             ),
         ),
+        Service::Recaptcha => (
+            "https://recaptcha.net/recaptcha/api.js?onload=__rustcordCaptcha&render=explicit",
+            format!(
+                r#"grecaptcha.render("c", {{ sitekey: "{sitekey}", theme: "dark", callback: function (token) {{ window.ipc.postMessage("{capability}" + token); }} }});"#,
+                sitekey = challenge.sitekey,
+            ),
+        ),
+        // It answers without anything to do in it: only after the person presses the button.
+        Service::RecaptchaEnterprise => {
+            let label = serde_json::to_string(crate::i18n::tr("I'm not a robot")).unwrap_or_else(|_| "\"OK\"".into());
+            let action = challenge.flow.as_ref().and_then(|flow| serde_json::to_string(flow).ok()).map_or_else(|| "undefined".into(), |flow| format!("{{ action: {flow} }}"));
+            (
+                // (The key is in the script's address: `script` takes it from there.)
+                "https://www.google.com/recaptcha/enterprise.js?onload=__rustcordCaptcha&render=",
+                format!(
+                    r#"grecaptcha.enterprise.ready(function () {{
+        var go = document.createElement("button");
+        go.textContent = {label};
+        go.style.cssText = "padding:12px 24px;border:0;border-radius:8px;background:#5865f2;color:#fff;font:600 14px sans-serif;cursor:pointer";
+        go.onclick = function () {{
+          go.disabled = true;
+          grecaptcha.enterprise.execute("{sitekey}", {action}).then(function (token) {{ window.ipc.postMessage("{capability}" + token); }}, function () {{ window.ipc.postMessage("{capability}!blocked"); }});
+        }};
+        document.getElementById("c").appendChild(go);
+      }});"#,
+                    sitekey = challenge.sitekey,
+                ),
+            )
+        }
     }
 }
 
@@ -141,6 +200,7 @@ fn widget(challenge: &Challenge, capability: &str) -> (&'static str, String) {
 /// prefix.
 fn script(challenge: &Challenge, capability: &str) -> String {
     let (src, render) = widget(challenge, capability);
+    let key = if challenge.service == Service::RecaptchaEnterprise { challenge.sitekey.as_str() } else { "" };
     format!(
         r#"(function () {{
   if (window.top !== window || location.hostname !== "discord.com") return;
@@ -150,7 +210,7 @@ fn script(challenge: &Challenge, capability: &str) -> String {
       {render}
     }};
     var s = document.createElement("script");
-    s.src = "{src}";
+    s.src = "{src}{key}";
     s.onerror = function () {{ window.ipc.postMessage("{capability}!blocked"); }};
     document.head.appendChild(s);
   }};
@@ -166,6 +226,7 @@ impl CaptchaView {
         let (send, answers) = sync_channel(1);
         let capability: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>() + ":";
         let prefix = capability.clone();
+        let service = challenge.service;
         let mut context = crate::login_view::page_context();
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_url("https://discord.com/robots.txt")
@@ -173,8 +234,8 @@ impl CaptchaView {
             .with_incognito(true)
             .with_devtools(false)
             .with_initialization_script(script(challenge, &capability))
-            .with_navigation_handler(|url| {
-                let ok = allowed_navigation(&url);
+            .with_navigation_handler(move |url| {
+                let ok = allowed_for(service, &url);
                 if !ok {
                     log::warn!("captcha page: blocked navigation to {}", crate::login_view::short(&url));
                 }
@@ -224,12 +285,24 @@ mod tests {
         assert_eq!((c.rqdata.as_deref(), c.rqtoken.as_deref(), c.session_id.as_deref()), (Some("data"), Some("tok"), Some("sess")));
         assert!(Challenge::from_error("Discord returned 403: Missing Permissions").is_none());
         assert!(Challenge::from_error(r#"x {"captcha_sitekey":"a\"; alert(1); \""}"#).is_none());
-        assert!(Challenge::from_error(r#"x {"captcha_sitekey":"abc","captcha_service":"recaptcha"}"#).is_none());
+        assert!(Challenge::from_error(r#"x {"captcha_sitekey":"abc","captcha_service":"recaptcha"}"#).is_some());
         // The script carries the site key and the request data as a JSON string.
         let page = script(&c, "cap:");
         assert!(page.contains(r#"sitekey: "a9b5fb07-92ff-493f-86fe-352a2803b3df""#) && page.contains(r#"var rqdata = "data";"#));
         assert!(page.contains("js.hcaptcha.com") && !page.contains("turnstile"));
         assert!(allowed_navigation("https://newassets.hcaptcha.com/x") && !allowed_navigation("https://example.com/"));
+    }
+
+    #[test]
+    fn recaptcha_is_the_persons_to_solve() {
+        let c = Challenge::from_error(r#"x {"captcha_key":["captcha-required"]}"#).unwrap();
+        assert_eq!((c.service, c.sitekey.as_str()), (Service::Recaptcha, RECAPTCHA_KEY));
+        assert!(Challenge::from_error(r#"x {"code":50013,"message":"Missing Permissions"}"#).is_none());
+        let c = Challenge::from_error(r#"x {"captcha_sitekey":"6Lk","captcha_service":"recaptcha_enterprise","user_flow":"a"}"#).unwrap();
+        let page = script(&c, "cap:");
+        assert!(page.contains("render=6Lk\"") && page.find("go.onclick").unwrap() < page.find("enterprise.execute").unwrap());
+        assert!(allowed_for(c.service, "https://www.google.com/recaptcha/enterprise/bframe"));
+        assert!(!allowed_for(c.service, "https://accounts.google.com/") && !allowed_for(Service::HCaptcha, "https://www.google.com/"));
     }
 
     #[test]

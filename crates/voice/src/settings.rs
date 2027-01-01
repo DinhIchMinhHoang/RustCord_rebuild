@@ -43,7 +43,7 @@ pub struct AudioSettings {
     /// Play your own microphone (after processing, before the send gate) on the speakers
     /// while a call captures it: off while muted or deafened.
     pub listen_to_mic: bool,
-    /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
+    /// Input sensitivity: the microphone level (dBFS, `-100.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
     /// Discord's "Automatically determine input sensitivity": while Voice Isolation runs,
@@ -84,6 +84,8 @@ static DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None
 static DEVICE_REVISION: AtomicU64 = AtomicU64::new(0);
 static INPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static VOICES: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static STREAMS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static ISOLATION: AtomicBool = AtomicBool::new(false);
 static DEEP_SUPPRESSION: AtomicBool = AtomicBool::new(false);
 static NEARFIELD: AtomicBool = AtomicBool::new(false);
@@ -116,7 +118,7 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     GAIN_CONTROL.store(settings.automatic_gain_control, Ordering::Release);
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
     let sensitivity = if settings.input_sensitivity_db.is_finite() {
-        settings.input_sensitivity_db.clamp(-80.0, 0.0).round() as i16
+        settings.input_sensitivity_db.clamp(-100.0, 0.0).round() as i16
     } else {
         crate::audio::SEND_THRESHOLD_DB
     };
@@ -134,6 +136,19 @@ pub fn set_audio_settings(settings: &AudioSettings) {
         *chosen = wanted;
         DEVICE_REVISION.fetch_add(1, Ordering::AcqRel);
     }
+}
+
+/// The Audio Mixer's levels for the others' voices and for watched streams, `0.0..=1.0`
+/// (non-finite: unchanged at 1.0).
+pub fn set_mix_volumes(voices: f32, streams: f32) {
+    let level = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
+    VOICES.store(level(voices).to_bits(), Ordering::Release);
+    STREAMS.store(level(streams).to_bits(), Ordering::Release);
+}
+
+/// (voices, streams) as set by [`set_mix_volumes`].
+pub(crate) fn mix_volumes() -> (f32, f32) {
+    (f32::from_bits(VOICES.load(Ordering::Acquire)), f32::from_bits(STREAMS.load(Ordering::Acquire)))
 }
 
 /// The preferences currently in effect.
@@ -591,7 +606,7 @@ mod tests {
         let now = audio_settings();
         assert!(now.listen_to_mic && now.echo_cancellation);
         assert!(now.deep_suppression);
-        assert_eq!(now.input_sensitivity_db, -80.0);
+        assert_eq!(now.input_sensitivity_db, -100.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
         assert!(now.voice_isolation && now.automatic_gain_control && now.automatic_sensitivity);

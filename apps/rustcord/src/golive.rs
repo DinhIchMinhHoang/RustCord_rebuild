@@ -37,6 +37,20 @@ const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
 /// application at a time); elsewhere it is every application's but RustCord's.
 const PICKS_APPS: bool = cfg!(target_os = "linux");
 
+/// Whether Discord runs the stream without end-to-end encryption.
+fn not_end_to_end(reason: &str) -> bool {
+    reason.contains("did not negotiate encrypted") || reason.contains("encryption downgrade")
+}
+
+/// Why a stream ended, said the way a person reads it.
+fn explain_stream(reason: &str) -> String {
+    if not_end_to_end(reason) {
+        crate::i18n::tr("this stream isn't end-to-end encrypted, and RustCord only joins encrypted ones.").into()
+    } else {
+        reason.to_string()
+    }
+}
+
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
     static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -119,6 +133,16 @@ pub struct GoLive {
     preview_seq: u64,
 }
 
+impl GoLive {
+    /// The share has followed its game to a new window: a new connection starts from that one.
+    fn follow_window(&mut self) {
+        if let Some(id) = self.handle.as_ref().and_then(|h| h.followed()).filter(|id| *id != self.source.id) {
+            log::info!("go live: the game's new window is shared (stream {})", self.gen);
+            self.source.id = id;
+        }
+    }
+}
+
 /// Someone's stream you're watching.
 pub struct Watching {
     pub key: String,
@@ -138,6 +162,8 @@ pub struct Watching {
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
+    /// You agreed to watch it without end-to-end encryption.
+    plain: bool,
     /// Discord's "Stream Zoom" (1-3) and "Fit stream to container" (fill the
     /// tile, cropping), for this time you watch it.
     pub zoom: f32,
@@ -195,6 +221,8 @@ pub struct GoLiveUi {
     pub tile_order: HashMap<Id, Vec<(Id, bool)>>,
     /// The call tile being dragged.
     pub tile_drag: Option<crate::ui::call::TileDrag>,
+    /// The watched stream shown in a window of its own, by its streamer.
+    pub stream_window: Option<Id>,
     /// Watch this person once the call you're joining is up.
     pub pending_watch: Option<(Id, Id)>,
     /// One stream key for each watch stopped here whose STREAM_DELETE echo hasn't come.
@@ -220,6 +248,11 @@ pub struct GoLiveUi {
     pub popout: bool,
     /// That window was pressed last: the call's menus and dialogs show there.
     pub popout_owns_overlays: bool,
+    /// Whose stream has no end-to-end encryption, and in which channel: whether to watch it
+    /// anyway is asked (see [`RustCord::plain_question_ui`]).
+    pub plain_question: Option<(Id, Id)>,
+    /// The streams (channel and streamer) you agreed to watch so, until they end.
+    pub plain_streams: std::collections::HashSet<(Id, Id)>,
 }
 
 /// One stream's preview thumbnail.
@@ -752,6 +785,7 @@ impl RustCord {
             muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
             fullscreen: false,
             viewers: Vec::new(),
+            plain: self.golive_ui.plain_streams.contains(&(channel, streamer)),
             zoom: 1.0,
             cover: false,
             pan: egui::Vec2::ZERO,
@@ -806,6 +840,7 @@ impl RustCord {
         self.stop_watching();
         self.share_picker = None;
         self.golive_ui.picking = None;
+        self.golive_ui.plain_streams.clear();
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -910,14 +945,15 @@ impl RustCord {
     fn maybe_connect_streams(&mut self) {
         let Some(user) = self.store.me_id() else { return };
         let Some(session_id) = self.voice.as_ref().and_then(|v| v.session_id.clone()) else { return };
-        let cfg = |s: &Setup| -> Option<voice::StreamConfig> {
+        let cfg = |s: &Setup, agreed_plain: bool| -> Option<voice::StreamConfig> {
             let (rtc_server_id, rtc_channel_id) = s.rtc?;
             let (token, endpoint) = s.server.clone()?;
-            Some(voice::StreamConfig { user_id: user.0, session_id: session_id.clone(), token, endpoint, rtc_server_id, rtc_channel_id })
+            Some(voice::StreamConfig { user_id: user.0, session_id: session_id.clone(), token, endpoint, rtc_server_id, rtc_channel_id, agreed_plain })
         };
         if let Some(g) = self.go_live.as_mut().filter(|g| !g.setup.started) {
-            if let Some(c) = cfg(&g.setup) {
+            if let Some(c) = cfg(&g.setup, false) {
                 g.setup.started = true;
+                g.follow_window();
                 g.gen = next_gen();
                 g.changing = None;
                 if let Some(h) = g.handle.take() {
@@ -928,7 +964,7 @@ impl RustCord {
             }
         }
         for w in self.watching.iter_mut().filter(|w| !w.setup.started) {
-            if let Some(c) = cfg(&w.setup) {
+            if let Some(c) = cfg(&w.setup, w.plain) {
                 w.setup.started = true;
                 w.gen = next_gen();
                 if let Some(h) = w.handle.take() {
@@ -944,7 +980,10 @@ impl RustCord {
     pub fn on_stream_handle(&mut self, gen: u64, own: Option<Arc<voice::StreamHandle>>, watch: Option<Arc<voice::WatchHandle>>) {
         match (own, watch) {
             (Some(h), _) => match self.go_live.as_mut().filter(|g| g.gen == gen) {
-                Some(g) => g.handle = Some(h),
+                Some(g) => {
+                    h.follow_game(self.games.shares_game(&g.source.id));
+                    g.handle = Some(h);
+                }
                 None => h.stop(),
             },
             (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
@@ -960,7 +999,7 @@ impl RustCord {
 
     pub fn on_stream_event(&mut self, gen: u64, e: voice::StreamEvent) {
         let mine = self.go_live.as_ref().is_some_and(|g| g.gen == gen);
-        let watched = self.watching.iter().find(|w| w.gen == gen).map(|w| w.streamer);
+        let watched = self.watching.iter().find(|w| w.gen == gen).map(|w| (w.streamer, w.channel, w.plain));
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
@@ -980,6 +1019,9 @@ impl RustCord {
                     (None, Some((source, quality, audio))) => {
                         log::info!("go live: changed to {}p {}fps (stream {gen})", quality.max_height, quality.fps);
                         (g.source, g.quality, g.audio) = (source, quality, audio);
+                        if let Some(h) = &g.handle {
+                            h.follow_game(self.games.shares_game(&g.source.id));
+                        }
                     }
                     (Some(e), _) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
                     (None, None) => {}
@@ -990,12 +1032,63 @@ impl RustCord {
                 let Some(r) = reason else { return };
                 if mine {
                     self.stop_go_live();
-                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
-                } else if let Some(streamer) = watched {
+                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &explain_stream(&r))]), true);
+                } else if let Some((streamer, channel, plain)) = watched {
                     self.stop_watch(streamer);
-                    self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
+                    if not_end_to_end(&r) && !plain {
+                        self.golive_ui.plain_question = Some((streamer, channel));
+                    } else {
+                        self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &explain_stream(&r))]), true);
+                    }
                 }
             }
+        }
+    }
+
+    /// Windows doesn't let RustCord record the program you stream: whether your
+    /// viewers are to hear everything this PC plays instead. RustCord doesn't
+    /// decide that by itself: you shared one window, not the rest. (The question
+    /// is about this one: it goes away when something else is shared.)
+    pub fn sound_question_ui(&mut self, ctx: &egui::Context) {
+        let handle = self.go_live.as_ref().and_then(|g| g.handle.as_ref());
+        let asked = handle.and_then(|h| h.unheard_program());
+        let Some(program) = asked else { return };
+        #[cfg(windows)]
+        let above = voice::runs_above(program);
+        #[cfg(not(windows))]
+        let above = false;
+        let text = crate::i18n::tr(if above {
+            "This program runs as administrator, so Windows doesn't let RustCord record it. You can let your viewers hear everything this PC plays, except the call, instead."
+        } else {
+            "Windows doesn't let RustCord record this program. You can let your viewers hear everything this PC plays, except the call, instead."
+        });
+        let answer = crate::ui::button::Alert::new("stream_sound", crate::i18n::tr("Your stream has no sound"), Button::primary("Share All Sound")).subtitle(text).show(ctx, &self.theme, |_| {});
+        if answer.confirm || answer.cancel {
+            if let Some(handle) = handle {
+                handle.share_all_sound(program, answer.confirm);
+            }
+        }
+    }
+
+    /// The stream you wanted to watch has no end-to-end encryption, or no longer has it:
+    /// whether to watch it anyway. RustCord joins no such stream unasked.
+    pub fn plain_question_ui(&mut self, ctx: &egui::Context) {
+        let Some((streamer, channel)) = self.golive_ui.plain_question else { return };
+        // The question goes away with the call or the stream.
+        let there = self.voice.as_ref().is_some_and(|v| v.connected && v.channel == channel);
+        if !there || !self.store.voice_flags_in(channel, streamer).streaming {
+            self.golive_ui.plain_question = None;
+            return;
+        }
+        let text = crate::i18n::tr("The connection to Discord is encrypted, but Discord itself could see and hear this stream. Do you want to watch it anyway?");
+        let title = crate::i18n::tr("This stream isn't end-to-end encrypted");
+        let answer = crate::ui::button::Alert::new("stream_plain", title, Button::primary("Watch Anyway")).subtitle(text).show(ctx, &self.theme, |_| {});
+        if answer.confirm || answer.cancel {
+            self.golive_ui.plain_question = None;
+        }
+        if answer.confirm {
+            self.golive_ui.plain_streams.insert((channel, streamer));
+            self.watch_stream(streamer);
         }
     }
 
@@ -1006,6 +1099,9 @@ impl RustCord {
             self.golive_ui.picking = None;
         }
         self.picked();
+        if let Some(g) = &mut self.go_live {
+            g.follow_window();
+        }
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
@@ -1018,8 +1114,12 @@ impl RustCord {
             }
             self.toast(crate::i18n::tr("Couldn't connect to the stream. Try again."), true);
         }
-        // The call went away: so do its streams.
-        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {
+        // A stream that is over: watching the next one without end-to-end encryption is a
+        // new question.
+        let store = &self.store;
+        self.golive_ui.plain_streams.retain(|&(channel, who)| store.voice_flags_in(channel, who).streaming);
+        // The call went away: so do its streams, and what you agreed to about them.
+        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty() || !self.golive_ui.plain_streams.is_empty()) {
             self.end_streams();
         }
         // "Watch Stream" from the channel list joined the call first: now watch.
@@ -1030,6 +1130,7 @@ impl RustCord {
                     self.watch_stream(streamer);
                 }
                 Some(v) if v.channel == channel => self.ctx.request_repaint_after(Duration::from_millis(250)),
+                _ if self.switching_to(channel) => {}
                 _ => self.golive_ui.pending_watch = None,
             }
         }
@@ -1243,7 +1344,7 @@ impl RustCord {
     /// streamer and saved when `save` (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, f32::from(voice::volume_limit()) / 100.0);
         if let Some(h) = &w.handle {
             h.set_volume(w.playback_volume());
         }
@@ -1256,6 +1357,15 @@ impl RustCord {
         }
         if save {
             self.voice_ui.changed();
+        }
+    }
+
+    /// The volume ceiling changed (VolumeBooster): set every watched stream again.
+    pub(crate) fn reapply_watch_volumes(&self) {
+        for w in &self.watching {
+            if let Some(h) = &w.handle {
+                h.set_volume(w.playback_volume());
+            }
         }
     }
 
@@ -1309,11 +1419,53 @@ impl RustCord {
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
     pub fn watched_stream_volume(&self, streamer: Id) -> Option<f32> {
-        self.watching.iter().find(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.volume * 100.0).min(f32::from(voice::volume_limit())))
     }
 
     /// Whether `streamer`'s stream is the one shown full screen.
     /// Stream Zoom (1-3) and Fit stream to container, while you watch it.
+    /// "Pop Out Stream": a window of its own for a stream you watch.
+    pub(crate) fn pop_out_stream(&mut self, streamer: Id) {
+        if self.watch_is_fullscreen(streamer) {
+            self.toggle_watch_fullscreen(streamer);
+        }
+        self.golive_ui.stream_window = Some(streamer);
+        self.ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    /// The watch keeps the decoder and audio: this window only shows its
+    /// picture, so closing it leaves the stream playing in the call.
+    pub(crate) fn stream_popout_ui(&mut self, ctx: &egui::Context) {
+        let Some(user) = self.golive_ui.stream_window else { return };
+        if !self.watching.iter().any(|w| w.streamer == user) {
+            self.golive_ui.stream_window = None;
+            return;
+        }
+        let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
+        let builder = egui::ViewportBuilder::default().with_title(format!("{name} - RustCord")).with_always_on_top().with_inner_size([800.0, 450.0]).with_min_inner_size([160.0, 90.0]);
+        let mut keep = false;
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("stream_popout"), builder, |ctx, class| {
+            // (No second window to give: nothing to draw over the main one.)
+            if class != egui::ViewportClass::Immediate || ctx.input(|i| i.viewport().close_requested()) {
+                return;
+            }
+            keep = true;
+            self.refresh_frames(ctx);
+            let tex = self.watching.iter().find(|w| w.streamer == user).and_then(|w| w.frame.clone());
+            let (zoom, cover) = self.watch_view(user).unwrap_or((1.0, false));
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(egui::Color32::BLACK)).show(ctx, |ui| {
+                let Some(tex) = tex else { return };
+                let size = tex.size_vec2();
+                let (video, uv) = stream_view(ui.max_rect(), size.x, size.y, cover, zoom, egui::Vec2::ZERO);
+                egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
+            });
+        });
+        if !keep {
+            self.golive_ui.stream_window = None;
+            ctx.request_repaint();
+        }
+    }
+
     pub fn watch_view(&self, streamer: Id) -> Option<(f32, bool)> {
         self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.zoom, w.cover))
     }

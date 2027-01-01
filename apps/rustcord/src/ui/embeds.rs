@@ -397,8 +397,9 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
-            let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
+            let px = vec2(w, h) * ui.ctx().pixels_per_point();
+            let url = match video.as_deref().map(|v| crate::video::shown_key(v, px.x, px.y)) {
+                Some(v) if !crate::video::failed(&v) => crate::video::current_frame(ui.ctx(), &v, super::animating()).unwrap_or_else(|| still.clone()),
                 _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
@@ -425,7 +426,7 @@ impl RustCord {
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
         let url = media_url(img);
         let shown = media_sized(ui, img, w, h);
-        let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
+        let r = super::media_image(ui, super::anim_at(ui, &shown, vec2(w, h)), vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1239,7 +1240,7 @@ impl RustCord {
                     }
                     let url = media_url(img);
                     let shown = media_sized(ui, img, iw, ih);
-                    let r = super::media_image(ui, super::anim(&shown), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    let r = super::media_image(ui, super::anim_at(ui, &shown, vec2(iw, ih)), vec2(iw, ih), 8.0, img.placeholder.as_deref());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1695,9 +1696,11 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
     }
     let at = |y: f32| ((rail.bottom() - y) / rail.height()).clamp(0.0, 1.0);
     let r = ui.interact(pill, slider_id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+    // (Keys move it while it shows, in whole percent.)
+    let keyed = super::slider_keys::moved(ui, &r, (volume * 100.0).round(), 100.0).map(|v| v / 100.0);
     let shown = match r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
         Some(pos) => at(pos.y),
-        None => volume,
+        None => keyed.unwrap_or(volume),
     };
     painter.rect_filled(pill, 7.0, Color32::from_black_alpha(173));
     painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
@@ -1707,6 +1710,9 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
     }
     if r.hovered() || dragging {
         painter.circle_filled(pos2(rail.center().x, filled.top()), 5.0, accent);
+    }
+    if let Some(v) = keyed {
+        return Some((v, true));
     }
     let pos = r.interact_pointer_pos()?;
     (r.dragged() || r.clicked() || r.drag_stopped()).then(|| (at(pos.y), r.clicked() || r.drag_stopped()))

@@ -103,6 +103,7 @@ fn credentials(user: u64) -> StreamCredentials {
         server: 4,
         session: Zeroizing::new("synthetic-session".into()),
         token: Zeroizing::new("synthetic-token".into()),
+        agreed_plain: false,
     }
 }
 

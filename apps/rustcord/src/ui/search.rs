@@ -152,6 +152,11 @@ fn filter_value(name: &str) -> String {
     }
 }
 
+/// What Ctrl + F puts into the box: the open channel, and room for words.
+pub(super) fn channel_filter(name: &str) -> String {
+    format!("in:{} ", filter_value(name))
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }

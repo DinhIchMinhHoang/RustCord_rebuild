@@ -104,6 +104,8 @@ pub(crate) struct Credentials {
     pub server: u64,
     /// DAVE MLS group ID: always the voice channel ID.
     pub channel: u64,
+    /// A Stage: its audience is not held to the participant limit.
+    pub stage: bool,
     pub session: Zeroizing<String>,
     pub token: Zeroizing<String>,
 }
@@ -402,19 +404,25 @@ fn invalid_commit_welcome(id: u16) -> Value {
     json!({"op":31,"d":{"transition_id":id}})
 }
 
-fn websocket_config() -> WebSocketConfig {
+/// `stage`: a Stage's audience of thousands can arrive as one participant list.
+fn websocket_config(stage: bool) -> WebSocketConfig {
+    let limit = if stage { MAX_SIGNAL * 16 } else { MAX_SIGNAL };
     WebSocketConfig::default()
-        .max_message_size(Some(MAX_SIGNAL))
-        .max_frame_size(Some(MAX_SIGNAL))
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit))
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SIGNAL * 2)
 }
-/// TLS with normal certificate validation against the Mozilla roots and an explicit ring
+/// See [`crate::trust`].
+pub(crate) static TRUSTED: std::sync::OnceLock<&'static [rustls::pki_types::CertificateDer<'static>]> = std::sync::OnceLock::new();
+
+/// TLS with normal certificate validation against the Mozilla roots (and [`crate::trust`]'s) and an explicit ring
 /// provider, so the connection never depends on a process-wide rustls default (none is
 /// installed in RustCord, and two enabled providers would make the default ambiguous).
 pub(crate) fn tls_connector() -> Result<Connector, &'static str> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    roots.add_parsable_certificates(TRUSTED.get().copied().unwrap_or_default().iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))
@@ -432,6 +440,13 @@ pub(crate) async fn open_socket(
     url: &str,
     tls: &Connector,
 ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
+    open_sized(url, tls, false).await
+}
+async fn open_sized(
+    url: &str,
+    tls: &Connector,
+    stage: bool,
+) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
     let mut request = url.into_client_request()?;
@@ -442,7 +457,7 @@ pub(crate) async fn open_socket(
     }
     tokio_tungstenite::connect_async_tls_with_config(
         request,
-        Some(websocket_config()),
+        Some(websocket_config(stage)),
         false,
         Some(tls.clone()),
     )
@@ -454,13 +469,14 @@ pub(crate) async fn open_socket(
 async fn connect(
     url: &str,
     tls: &Connector,
+    stage: bool,
     failed: &'static str,
     timed_out: &'static str,
 ) -> Result<Socket, &'static str> {
     let mut outcome = failed;
     for wait in std::iter::once(Duration::ZERO).chain(RECONNECT_BACKOFF) {
         tokio::time::sleep(wait).await;
-        match timeout(CONNECT_TIMEOUT, open_socket(url, tls)).await {
+        match timeout(CONNECT_TIMEOUT, open_sized(url, tls, stage)).await {
             Ok(Ok(socket)) => return Ok(socket),
             Ok(Err(_)) => outcome = failed,
             Err(_) => outcome = timed_out,
@@ -797,13 +813,14 @@ pub(crate) async fn run(
     let mut ws = connect(
         &url,
         &tls,
+        credentials.stage,
         "Voice connection failed",
         "Voice connection timed out",
     )
     .await?;
     // Only voice-scoped credentials go to this validated endpoint; no account Authorization header.
     json_send(&mut ws, identify(&credentials)).await?;
-    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?;
+    let mut dave = Dave::with_identity(credentials.user, None, credentials.channel, identity)?.for_stage(credentials.stage);
     let mut encryption: Option<Encryption> = None;
     // The roster message normally follows the session key within milliseconds; only after
     // this grace does a sole member conclude nobody else is in the call.
@@ -852,6 +869,8 @@ pub(crate) async fn run(
     let mut health = crate::health::Reporter::default();
     let mut signal_window = Instant::now();
     let mut signal_count = 0u16;
+    // Joining a Stage can announce its whole audience, several messages a person.
+    let signal_limit = if credentials.stage { 16_384 } else { 256 };
     let mut capture_pacer = crate::capture::CapturePacer::default();
     let mut capture_at = Instant::now();
     let mut capture_enabled = false;
@@ -880,6 +899,7 @@ pub(crate) async fn run(
             ws = connect(
                 &url,
                 &tls,
+                credentials.stage,
                 "Voice resume failed; rejoin the call",
                 "Voice resume timed out; rejoin the call",
             )
@@ -1353,7 +1373,7 @@ pub(crate) async fn run(
                     signal_count = 0;
                 }
                 signal_count += 1;
-                if signal_count > 256 {
+                if signal_count > signal_limit {
                     return Err("Voice signaling exceeded the bounded processing rate");
                 }
                 match event {
@@ -1450,13 +1470,16 @@ pub(crate) async fn run(
                                 let user = id(data, "user_id")?;
                                 if user != credentials.user && dave.contains(user) {
                                     let value = u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
+                                    if credentials.stage {
+                                        mixer.make_room(user);
+                                    }
                                     mixer.announce(user, value)?;
                                 }
                             }
                             // Clients Connect
                             11 => {
                                 let ids = data["user_ids"].as_array().ok_or("Missing voice participants")?;
-                                if ids.len() > MAX_PARTICIPANTS {
+                                if ids.len() > MAX_PARTICIPANTS && !credentials.stage {
                                     return Err("Voice channel exceeds the participant limit");
                                 }
                                 let ids = ids.iter().map(|v| v.as_str().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v != 0).ok_or("Malformed voice participant")).collect::<Result<Vec<_>, _>>()?;
@@ -1572,6 +1595,9 @@ pub(crate) async fn run(
                                     && let Some(value) = data["audio_ssrc"].as_u64().and_then(|v| u32::try_from(v).ok())
                                     && value != 0
                                 {
+                                    if credentials.stage {
+                                        mixer.make_room(user);
+                                    }
                                     mixer.announce(user, value)?;
                                 }
                                 // Their camera. (Nothing here may end the call: a camera that
@@ -1683,6 +1709,7 @@ mod tests {
     }
     fn credentials(server: u64) -> Credentials {
         Credentials {
+            stage: false,
             user: 1,
             server,
             channel: 3,

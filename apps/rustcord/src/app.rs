@@ -50,6 +50,9 @@ pub struct LoginState {
     pub slow_notice: bool,
     /// Where the login page goes: under the title bar and the notice bar.
     pub webview_rect: Option<egui::Rect>,
+    /// "Choose an account" is up instead of the page: nothing connects until
+    /// one of the saved accounts is picked.
+    pub choose: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -423,6 +426,8 @@ pub struct RustCord {
     /// being fetched.
     pub pins_next: Option<String>,
     pub pins_loading: bool,
+    /// The next page didn't load: only its button asks again.
+    pub pins_failed: bool,
     /// The "pin / unpin this message?" question, while it is up.
     pub pin_confirm: Option<crate::features::PinConfirm>,
     /// Discord's "Accept friend request?" about this person (a stranger's
@@ -595,7 +600,7 @@ pub struct RustCord {
     /// Orbs balance (Quests' currency).
     pub orbs: Option<u64>,
     /// Quests page: "Claimed Quests" tab instead of "All Quests".
-    pub quests_claimed_tab: bool,
+    pub quest_page: crate::ui::quests::QuestPage,
     pub shop: Option<Result<discord::commerce::Shop, String>>,
     /// Your subscriptions, as `ui::nitro` last loaded them (Nitro Home,
     /// and whether custom emoji are yours to use).
@@ -620,6 +625,8 @@ pub struct RustCord {
     pub last_call_saved: Option<crate::ui::voice_notice::LastCall>,
     /// A call you want to start: waiting for Discord to say whether the DM can be rung.
     pub call_check: Option<Id>,
+    /// "Switch Channels" waiting for its answer: from, to, "Don't ask again".
+    pub switch_voice: Option<(Id, Id, bool)>,
     /// Incoming calls you dismissed here (their popup stays away).
     pub dismissed_calls: std::collections::HashSet<Id>,
     /// Voice & Video preferences, device list, mic test and call view menus.
@@ -781,6 +788,10 @@ pub struct RustCord {
     pub tag_picker: Option<Pos2>,
     /// A profile's open "More" menu.
     pub profile_more: Option<crate::ui::ProfileMore>,
+    /// Discord's report window, and what it was asked for while Discord
+    /// hasn't sent the form yet.
+    pub report: Option<crate::ui::report::Report>,
+    pub report_asked: Option<(String, crate::ui::report::About)>,
     /// "Remove Friend" picked on a profile, waiting for its confirmation:
     /// (who, their username).
     pub remove_friend: Option<(Id, String)>,
@@ -1001,6 +1012,7 @@ impl RustCord {
             pins_opened: 0,
             pins_next: None,
             pins_loading: false,
+            pins_failed: false,
             pin_confirm: None,
             stranger_confirm: None,
             friend_nickname: None,
@@ -1088,7 +1100,7 @@ impl RustCord {
             store_page: None,
             quests: None,
             orbs: None,
-            quests_claimed_tab: false,
+            quest_page: Default::default(),
             shop: None,
             nitro: None,
             nitro_perk_sync: None,
@@ -1100,6 +1112,7 @@ impl RustCord {
             last_call,
             last_call_saved: last_call,
             call_check: None,
+            switch_voice: None,
             dismissed_calls: Default::default(),
             voice_ui: crate::voice_call::VoiceUi::load(),
             mic_notice: Default::default(),
@@ -1183,11 +1196,14 @@ impl RustCord {
             golive_ui: Default::default(),
             tag_picker: None,
             profile_more: None,
+            report: None,
+            report_asked: None,
             remove_friend: None,
             profile_invites: Vec::new(),
         };
 
         app.restore_theme();
+        app.apply_audio_plugins();
         // The Spotify controller was an experiment before it became the
         // SpotifyControls plugin: whoever had it on keeps it.
         if app.prefs.experiments.spotify_player {
@@ -1221,6 +1237,10 @@ impl RustCord {
             app.token = Some(token);
             app.conn = ConnState::Connecting;
             app.screen = Screen::Main;
+        } else if !app.accounts.list.is_empty() {
+            // (Closed on "Choose an account", or the system's credential store
+            // wouldn't hand the login over just now.)
+            app.login.choose = true;
         }
         app
     }
@@ -1277,6 +1297,7 @@ impl RustCord {
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
         self.login.notice = None;
+        self.login.choose = false;
         self.adding_account = false;
         self.screen = Screen::Main;
         self.backend.send(Command::Login { session: self.session, account, token });
@@ -1341,7 +1362,9 @@ impl RustCord {
     /// Open the login page to add another account (the running one carries on
     /// meanwhile; closing the page goes back to it).
     pub fn open_add_account(&mut self) {
-        if self.accounts.is_full() {
+        // With none running, the page is the way back in when the credential
+        // store hands no saved login over: full or not.
+        if self.accounts.is_full() && self.account.is_some() {
             self.toast(crate::i18n::trf("You can switch between up to {n} accounts.", &[("n", &crate::accounts::MAX)]), true);
             return;
         }
@@ -1350,6 +1373,7 @@ impl RustCord {
         self.manage_accounts = None;
         self.settings_open = false;
         self.adding_account = self.account.is_some();
+        self.login.choose = false;
         self.screen = Screen::Login;
     }
 
@@ -1606,6 +1630,8 @@ impl RustCord {
             let mut cmd = crate::linux::desktop_command(exe);
             #[cfg(not(target_os = "linux"))]
             let mut cmd = std::process::Command::new(exe);
+            #[cfg(windows)]
+            voice::tell_successor(&mut cmd);
             cmd.args(args);
             match cmd.spawn() {
                 Ok(_) => {
@@ -1695,6 +1721,7 @@ impl RustCord {
         // (Its Set Status would go out with the next account's token.)
         self.voice_status = None;
         self.voice_ui.hide_own_video_alert = None;
+        self.switch_voice = None;
         // (The last account's messages.)
         self.golive_ui.message_previews = Default::default();
         self.golive_ui.tile_order.clear();
@@ -1755,6 +1782,9 @@ impl RustCord {
         self.profile_requested.clear();
         self.guild_profiles.clear();
         self.api_results.clear();
+        // (Sent as it is now, it would be the next account's.)
+        self.report = None;
+        self.report_asked = None;
         self.clear_onboarding();
         self.api_pending.clear();
         self.api_refreshing.clear();
@@ -1768,6 +1798,7 @@ impl RustCord {
         self.dismissed_calls.clear();
         self.gif_trending = None;
         self.quests = None;
+        self.quest_page = Default::default();
         self.shop = None;
         self.nitro = None;
         self.nitro_perk_sync = None;
@@ -1775,8 +1806,7 @@ impl RustCord {
     }
 
     /// Log out the running account: the session is ended at Discord, and its
-    /// login and everything kept for it are forgotten here. Another saved
-    /// account takes over if there is one. The receiver hears when Discord has
+    /// login and everything kept for it are forgotten here. The receiver hears when Discord has
     /// answered (None in the demo, which has no session).
     pub fn logout(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
         let (done, ended) = std::sync::mpsc::channel();
@@ -1810,31 +1840,31 @@ impl RustCord {
     }
 
     /// The running account is gone (logged out, or Discord ended its session):
-    /// it is forgotten here, and the next saved account takes over, or the
-    /// login page shows when there is none.
+    /// it is forgotten here. No other account is logged in by itself: "Choose
+    /// an account" shows, or the login page when none is saved.
     fn account_gone(&mut self) {
         // (Its place isn't saved: everything of it is being forgotten.)
         if let Some(id) = self.account.take() {
             self.accounts.forget(id);
         }
-        let next = self.accounts.list.iter().find_map(|a| crate::accounts::token(a.id).map(|t| (a.id, t)));
-        self.leave_account(next.as_ref().map(|(id, _)| *id));
-        match next {
-            Some((id, token)) => {
-                self.accounts.set_active(id);
-                self.start_session(Some(id), token);
-            }
-            None => {
-                // The last account: what they all shared goes too (pictures,
-                // the provider players' sign-ins).
-                crate::cache::clear_shared();
-                self.token = None;
-                self.screen = Screen::Login;
-                // What the ended session still sends is from a session gone
-                // too (a request's late 401 would otherwise land in the next
-                // login's data).
-                self.session += 1;
-            }
+        self.leave_account(None);
+        self.token = None;
+        self.adding_account = false;
+        self.screen = Screen::Login;
+        self.choose_account();
+        // What the ended session still sends is from a session gone too (a
+        // request's late 401 would otherwise land in the next login's data).
+        self.session += 1;
+    }
+
+    /// The login screen without a running account: the saved ones to choose
+    /// from, or Discord's login page when there is none.
+    pub(crate) fn choose_account(&mut self) {
+        self.login.choose = !self.accounts.list.is_empty();
+        if !self.login.choose {
+            // The last account: what they all shared goes too (pictures, the
+            // provider players' sign-ins).
+            crate::cache::clear_shared();
         }
     }
 
@@ -2117,7 +2147,10 @@ impl RustCord {
                                     self.pins_next = page.last_pinned_at.filter(|_| page.has_more);
                                 }
                                 // (Failed: the list stays, and "Load more messages" tries again.)
-                                (Err(e), _) => log::warn!("pins: {e}"),
+                                (Err(e), _) => {
+                                    log::warn!("pins: {e}");
+                                    self.pins_failed = true;
+                                }
                                 _ => {}
                             }
                         }
@@ -2233,6 +2266,7 @@ impl RustCord {
                     if orbs.is_some() {
                         self.orbs = orbs;
                     }
+                    self.claim_finished_quests();
                 }
                 // Keep what RustCord had if a refresh fails.
                 Err(e) if !matches!(self.quests, Some(Ok(_))) => self.quests = Some(Err(e)),
@@ -2774,6 +2808,11 @@ impl RustCord {
                 }
             }
             // Your settings changed (here or in another Discord app).
+            "QUESTS_USER_STATUS_UPDATE" => {
+                if let Ok(status) = serde_json::from_value(d["user_status"].clone()) {
+                    self.quest_status(status);
+                }
+            }
             "USER_SETTINGS_PROTO_UPDATE" => {
                 let s = &d["settings"];
                 if s["type"].as_u64() == Some(1) {
@@ -3368,7 +3407,7 @@ impl RustCord {
             "captcha" | "captcha-turnstile" => {
                 use crate::captcha_view::{Challenge, Service};
                 let (service, sitekey) = if dev == "captcha" { (Service::HCaptcha, "10000000-ffff-ffff-ffff-000000000001") } else { (Service::Turnstile, "1x00000000000000000000AA") };
-                let challenge = Challenge { service, sitekey: sitekey.into(), rqdata: None, rqtoken: None, session_id: None };
+                let challenge = Challenge { service, sitekey: sitekey.into(), rqdata: None, rqtoken: None, session_id: None, flow: None };
                 self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None });
                 return;
             }
@@ -5963,6 +6002,7 @@ impl eframe::App for RustCord {
         // Before anything else is drawn: its pass takes the pending textures.
         if self.screen == Screen::Main {
             self.voice_popout_ui(ctx);
+            self.stream_popout_ui(ctx);
         }
         self.title_bar(ctx);
         match self.screen {
@@ -6017,6 +6057,7 @@ impl eframe::App for RustCord {
         self.request_log_ui(ctx);
         self.spam_warnings_ui(ctx);
         self.voice_warning_ui(ctx);
+        self.switch_voice_ui(ctx);
         self.invite_window_ui(ctx);
         self.leaving_ui(ctx);
         self.fake_nitro_ui(ctx);

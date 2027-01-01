@@ -20,6 +20,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[path = "screen/adapt.rs"]
+mod adapt;
 #[cfg(target_os = "linux")]
 #[path = "screen/audio_linux.rs"]
 mod audio_linux;
@@ -38,9 +41,17 @@ mod camera_dshow;
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
+#[cfg(any(target_os = "windows", test))]
+#[path = "screen/whole_output_windows.rs"]
+pub(crate) mod whole_output_windows;
+#[cfg(target_os = "windows")]
+pub use capture::{note_what_started_this, runs_above, tell_successor};
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
+#[path = "screen/follow_key.rs"]
+mod follow_key;
+pub use follow_key::in_game_library;
 #[cfg(target_os = "linux")]
 #[path = "screen/gstreamer_linux.rs"]
 mod gstreamer;
@@ -65,6 +76,15 @@ pub(crate) use linux::Pick;
 #[cfg(not(target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pick {}
+
+/// Following a game's share to its new window (Windows), between the handle and the worker.
+#[derive(Default)]
+pub(crate) struct Follow {
+    /// The shared window is a game's (the application knows).
+    pub on: AtomicBool,
+    /// The window the share followed its game to (0: none).
+    pub window: AtomicU64,
+}
 
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
 pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
@@ -343,11 +363,13 @@ pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Err("Screen sharing is available on Windows and Linux only")
 }
 
-/// The other applications playing sound now, by name (Linux; elsewhere empty).
+/// The other applications playing sound now, by name (Linux and Windows; elsewhere empty).
 pub(crate) fn audio_apps() -> Vec<String> {
     #[cfg(target_os = "linux")]
     return audio_linux::playing();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    return capture::playing_apps();
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Vec::new()
 }
 
@@ -366,6 +388,48 @@ pub(crate) fn chosen_audio_apps() -> Option<Vec<String>> {
     return audio_linux::choice();
     #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// One application's live playback for the MicSoundboard plugin (Linux and Windows). Dropping it
+/// stops the capture.
+pub(crate) struct AppAudioWorker {
+    #[cfg(target_os = "linux")]
+    inner: audio_linux::Worker,
+    #[cfg(target_os = "windows")]
+    _inner: capture::OneApp,
+}
+impl AppAudioWorker {
+    /// Why the capture ended, once it has (and only once).
+    pub(crate) fn result(&mut self) -> Option<Result<(), &'static str>> {
+        #[cfg(target_os = "linux")]
+        return self.inner.result();
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+}
+
+/// Start capturing only the application named `app` (as [`audio_apps`] lists it), streaming
+/// 48 kHz stereo chunks to `send`. Linux and Windows; elsewhere an error.
+pub(crate) fn start_app_audio(
+    app: &str,
+    send: tokio::sync::mpsc::Sender<AudioChunk>,
+    stop: Arc<AtomicBool>,
+    ready: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
+) -> Result<AppAudioWorker, &'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        audio_linux::available()?;
+        let inner = audio_linux::Worker::start_selected(send, stop, ready, epoch, vec![app.to_string()])?;
+        Ok(AppAudioWorker { inner })
+    }
+    #[cfg(target_os = "windows")]
+    return capture::OneApp::start(app, send, stop, ready, epoch).map(|_inner| AppAudioWorker { _inner });
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (app, send, stop, ready, epoch);
+        Err("Application audio capture is available on Windows and Linux only")
+    }
 }
 
 /// One still of a source, at most `max_width` wide, as RGBA.
@@ -429,6 +493,7 @@ impl Worker {
         pick: Option<Pick>,
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
+        follow: Arc<Follow>,
     ) -> Result<(Self, Video), &'static str> {
         // macOS: cameras only (experimental), no screens.
         let supported = cfg!(any(target_os = "windows", target_os = "linux"))
@@ -465,6 +530,7 @@ impl Worker {
             audio_epoch: audio_epoch.clone(),
             preview,
             preview_wanted,
+            follow,
         };
         let worker_failure = failure.clone();
         std::thread::Builder::new()
@@ -553,6 +619,8 @@ struct Shared {
     audio_epoch: Arc<AtomicU64>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    follow: Arc<Follow>,
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -631,7 +699,7 @@ impl Capturing {
                         stop: stopped.clone(),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
-                        no_sound: shared.preview.stats.no_sound.clone(),
+                        sound: shared.preview.stats.sound.clone(),
                         pending: pending.clone(),
                         cancel: shared.stop.clone(),
                     },
@@ -765,6 +833,8 @@ fn encode_loop(
             origin,
             next_frame: Instant::now(),
             encoder: None,
+            #[cfg(target_os = "windows")]
+            shrink: adapt::Shrink::new(Instant::now()),
             send,
             stop,
             ready,
@@ -782,12 +852,30 @@ fn encode_loop(
         (Some(new_encoding()), None)
     };
 
+    #[cfg(target_os = "windows")]
+    let follow_from = |source| match source {
+        SourceId::Window(id) => capture::Followed::new(id),
+        _ => None,
+    };
+    #[cfg(target_os = "windows")]
+    let mut followed = follow_from(settings.source);
+    #[cfg(target_os = "windows")]
+    let mut follows: Vec<Instant> = Vec::new();
+
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
+        let mut switched = false;
         if let Ok((next, _, reply)) = changes.try_recv() {
             // The old capture ends before the new one starts: Windows 10 duplicates a screen
             // for one capture at a time.
             drop(capture);
+            // What was said about the last one's sound is over.
+            shared.preview.stats.sound.anew();
             let started = Capturing::start(next, shared, audio.clone());
+            if started.is_ok() {
+                // The application says again whether the new source is a game's.
+                shared.follow.on.store(false, Ordering::Release);
+                shared.follow.window.store(0, Ordering::Release);
+            }
             let _ = reply.send(started.as_ref().map(|_| ()).map_err(|error| *error));
             capture = match started {
                 Ok(started) => {
@@ -797,6 +885,51 @@ fn encode_loop(
                 // What was shared before carries on; if even that fails, the share ends.
                 Err(_) => Capturing::start(settings, shared, audio.clone())?,
             };
+            switched = true;
+            #[cfg(target_os = "windows")]
+            {
+                followed = follow_from(settings.source);
+            }
+        }
+        // A game closed its window (or its launcher closed): carry on in the game's next one.
+        // Anything else ends below.
+        #[cfg(target_os = "windows")]
+        if capture.stopped.load(Ordering::Acquire)
+            && shared.follow.on.load(Ordering::Acquire)
+            && let Some(window) = followed.as_ref().filter(|window| window.is_game())
+        {
+            drop(capture);
+            shared.preview.stats.sound.anew();
+            let lost = Instant::now();
+            follows.retain(|at| lost.duration_since(*at) < Duration::from_secs(60));
+            // A capture that keeps ending is given up; a launcher takes a while to come back.
+            let mut again = None;
+            while follows.len() < 5 && again.is_none() && lost.elapsed() < Duration::from_secs(15) {
+                if stop.load(Ordering::Acquire) || send.is_closed() {
+                    return Ok(());
+                }
+                again = window.window().and_then(|id| {
+                    let next = Settings { source: SourceId::Window(id), ..settings };
+                    Some((id, Capturing::start(next, shared, audio.clone()).ok()?))
+                });
+                if again.is_none() {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            let Some((id, started)) = again else {
+                return Err("The selected screen or window stopped sharing");
+            };
+            follows.push(lost);
+            capture = started;
+            if settings.source != SourceId::Window(id) {
+                log::info!("Go Live: following the game's new window");
+                settings.source = SourceId::Window(id);
+                followed = follow_from(settings.source);
+                shared.follow.window.store(id, Ordering::Release);
+            }
+            switched = true;
+        }
+        if switched {
             // A new size or rate needs a new encoder, which starts with a keyframe; system
             // audio from the old capture is left behind.
             audio_epoch.fetch_add(1, Ordering::AcqRel);
@@ -806,6 +939,10 @@ fn encode_loop(
             if let Some(encoding) = &mut encoding {
                 encoding.settings = settings;
                 encoding.encoder = None;
+                #[cfg(target_os = "windows")]
+                {
+                    encoding.shrink = adapt::Shrink::new(Instant::now());
+                }
                 encoding.next_frame = Instant::now();
             }
             keyframe.store(true, Ordering::Release);
@@ -826,6 +963,8 @@ fn encode_loop(
                 Some(frame)
             }
             Err(_) if stop.load(Ordering::Acquire) || send.is_closed() => break,
+            // The capture has just ended by itself: seen to above.
+            Err(mpsc::RecvTimeoutError::Disconnected) if capture.stopped.load(Ordering::Acquire) => continue,
             Err(mpsc::RecvTimeoutError::Timeout)
                 if first_frame_deadline.is_none_or(|deadline| Instant::now() < deadline) =>
             {
@@ -843,6 +982,10 @@ fn encode_loop(
         #[cfg(target_os = "windows")]
         if let Some(watch) = &mut capture.fullscreen {
             watch.tick();
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(window) = &mut followed {
+            window.tick();
         }
         let now = Instant::now();
         let fresh = frame.is_some();
@@ -900,6 +1043,9 @@ struct Encoding {
     origin: std::time::Instant,
     next_frame: std::time::Instant,
     encoder: Option<ScreenEncoder>,
+    /// A screen gets smaller on a slow connection; a camera keeps its size.
+    #[cfg(target_os = "windows")]
+    shrink: adapt::Shrink,
     send: tokio::sync::mpsc::Sender<EncodedFrame>,
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
@@ -923,6 +1069,18 @@ impl Encoding {
             self.keyframe.store(true, Ordering::Release);
             return Ok(());
         }
+        let target = self
+            .bitrate
+            .load(Ordering::Acquire)
+            .clamp(250_000, self.settings.bit_rate());
+        #[cfg(target_os = "windows")]
+        if !matches!(self.settings.source, SourceId::Camera(_))
+            && self.shrink.tick(self.settings, target, now)
+        {
+            // The picture that is there goes out in its new size.
+            self.encoder = None;
+            self.keyframe.store(true, Ordering::Release);
+        }
         let Some(picture) = picture else {
             return Ok(());
         };
@@ -935,12 +1093,15 @@ impl Encoding {
             self.preview.stats.dropped(1);
             return Ok(());
         }
-        let target = self
-            .bitrate
-            .load(Ordering::Acquire)
-            .clamp(250_000, self.settings.bit_rate());
         if self.encoder.is_none() {
-            self.encoder = Some(ScreenEncoder::new(self.settings, target)?);
+            #[cfg(target_os = "windows")]
+            let sent = self.shrink.apply(self.settings);
+            #[cfg(not(target_os = "windows"))]
+            let sent = self.settings;
+            self.preview
+                .stats
+                .set_size(sent.width as usize, sent.height as usize);
+            self.encoder = Some(ScreenEncoder::new(sent, target)?);
         }
         let encoder = self.encoder.as_mut().expect("secure screen encoder");
         if encoder.set_bitrate(target)? {
@@ -949,8 +1110,18 @@ impl Encoding {
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = self.keyframe.swap(false, Ordering::AcqRel);
-        let (data, is_keyframe) = encoder.encode(picture, force_keyframe)?;
+        let encoded = encoder.encode(picture, force_keyframe);
+        // Not every encoder scales the pictures it gets.
+        #[cfg(target_os = "windows")]
+        if encoded.is_err() && self.shrink.give_up() {
+            self.encoder = None;
+            self.keyframe.store(true, Ordering::Release);
+            return Ok(());
+        }
+        let (data, is_keyframe) = encoded?;
         self.preview.stats.set_engine(encoder.engine());
+        #[cfg(target_os = "windows")]
+        self.shrink.encoded(data.len());
         if force_keyframe && (data.is_empty() || !is_keyframe) {
             self.keyframe.store(true, Ordering::Release);
         }

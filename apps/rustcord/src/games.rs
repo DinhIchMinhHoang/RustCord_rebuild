@@ -650,6 +650,30 @@ pub struct Polled {
 }
 
 impl Games {
+    /// Whether a Go Live source (`voice::ScreenSource::id`) is a game's window: the detected
+    /// game, a registered one, or a program in a game library (a game's launcher included).
+    pub fn shares_game(&self, source: &str) -> bool {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+            let Some(window) = source.strip_prefix("window:").and_then(|id| id.parse::<u64>().ok()) else { return false };
+            let mut pid = 0;
+            // SAFETY: only asks which process owns the window; one that has gone gives 0.
+            unsafe { GetWindowThreadProcessId(window as usize as _, &mut pid) };
+            let Some(path) = (pid != 0).then(|| os::path(pid)).flatten() else { return false };
+            let form = list_form(&path);
+            let exe = file_name(&form);
+            self.playing.as_ref().is_some_and(|p| p.exe == exe)
+                || self.registered.iter().any(|g| !g.off && g.exe == exe)
+                || voice::in_game_library(&path)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = source;
+            false
+        }
+    }
+
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
         self.on = true;
         self.registered = load_registered();

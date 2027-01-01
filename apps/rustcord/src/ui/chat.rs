@@ -2159,7 +2159,11 @@ impl RustCord {
                 }
             },
             UiAction::VideoSeek(url, f) => {
+                let free = self.quest_video_free();
                 if let Some(p) = self.video_player.as_mut().filter(|p| p.url == url) {
+                    // (A quest's goes no further than it was watched.)
+                    let watched = self.quest_video.as_ref().filter(|v| !free && v.url == url).zip(p.state().duration);
+                    let f = watched.map_or(f, |(v, length)| v.allowed(f, length));
                     p.seek(f);
                 }
             }
@@ -2396,6 +2400,9 @@ impl RustCord {
                         Some(3) => {
                             if small(brand, "Accept").show(ui, t).clicked() {
                                 actions.push(UiAction::Relationship { user: u.id, add: true });
+                            }
+                            if small(grey, "Ignore Request").show(ui, t).clicked() {
+                                actions.push(UiAction::Relationship { user: u.id, add: false });
                             }
                         }
                         Some(4) => {
@@ -4044,6 +4051,7 @@ impl RustCord {
         } else if a.is_image() {
             let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
             let (url, size) = attachment_picture(a, max_w);
+            let url = if is_gif_attachment(a) && !base.starts_with("bytes://") { super::anim_at(ui, &a.url, size) } else { url };
             let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
@@ -6056,6 +6064,30 @@ impl RustCord {
 
     // ---- composer -------------------------------------------------------
 
+    fn back_in_composer(&self, ui: &Ui, ch: Id) -> bool {
+        self.compose.blurred == Some(ch)
+            && self.editing.is_none()
+            && self.compose.upload_edit.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && !super::shortcuts::other_dialog_up(ui.ctx())
+    }
+
+    /// Escape with nothing to end in the message box. As in Discord, the chat is
+    /// read (bar and NEW line go) and goes down to its newest message; or, with
+    /// nothing unread, the thread beside it closes.
+    fn escape_chat(&mut self, ch: Id) {
+        let mut news = self.store.messages.get(&ch).is_some_and(|cm| cm.newer);
+        if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) {
+            self.mark_channel_read(ch);
+            news = true;
+        }
+        if !news && self.split_thread().is_some() {
+            self.thread_panel = None;
+        } else {
+            self.scroll_to_present(ch);
+        }
+    }
+
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
         super::ui_theme::keep_as_is(ui);
@@ -6170,15 +6202,17 @@ impl RustCord {
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
         // (With the right-click menu open, Escape just closes the menu.)
-        if focused && self.compose.text_menu.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        // Also after you clicked in the chat, unless a menu or dialog is up.
+        let escape = ui.input(|i| i.key_pressed(Key::Escape))
+            && (focused || self.compose.keys_free && self.back_in_composer(ui, ch) && !super::shortcuts::popout_up(ui.ctx()));
+        if escape && self.compose.text_menu.is_none() {
             if self.msg_focus.keyboard {
                 // Discord: in keyboard mode, Escape just ends it.
                 self.msg_focus.keyboard = false;
             } else if self.reply.is_some() {
                 cancel_reply = true;
-            } else if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) {
-                // Discord: Escape marks the channel read (bar and NEW line go).
-                self.mark_channel_read(ch);
+            } else {
+                self.escape_chat(ch);
             }
         }
         if cancel_reply {
@@ -6715,7 +6749,11 @@ impl RustCord {
             self.compose.blurred = None;
         }
         // Otherwise keep the composer focused, like Discord, unless something else wants focus.
-        let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.compose.blurred != Some(ch);
+        let free = ui.memory(|m| m.focused().is_none());
+        if !ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.compose.keys_free = free;
+        }
+        let nothing_focused = free && self.compose.blurred != Some(ch);
         let overlay = self.settings_open
             || self.shortcuts_open
             || self.server_settings_is_open()
@@ -6988,6 +7026,8 @@ impl RustCord {
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
+        // (Everyone's but your own and Discord's system messages.)
+        let reportable = live && !mine && !m.author.system && m.kind != 67;
         let moderates = self.can_manage_messages(cm.channel);
         let clicked_emoji = ctx.data(|d| d.get_temp::<(Id, u64, ReactionEmoji)>(egui::Id::new("reaction_context")))
             .filter(|(id, frame, emoji)| *id == cm.msg && *frame == cm.opened_frame && m.reactions.iter().any(|r| r.emoji.same(emoji)))
@@ -7033,6 +7073,7 @@ impl RustCord {
             MarkUnread,
             CopyLink,
             Speak,
+            Report,
             Delete,
             CopyId,
             Plugin(usize, &'static str),
@@ -7154,11 +7195,15 @@ impl RustCord {
                                 choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
                             }
                         }
-                        if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted {
+                        let deletable = (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted;
+                        if reportable || deletable {
                             menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
-                                choice = Some(Choice::Delete);
-                            }
+                        }
+                        if reportable && menu_row(ui, &t, icon::SHIELD, "Report Message", true, false).clicked() {
+                            choice = Some(Choice::Report);
+                        }
+                        if deletable && menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
+                            choice = Some(Choice::Delete);
                         }
                         if !plugin_actions.is_empty() {
                             menu_separator(ui, &t);
@@ -7301,6 +7346,7 @@ impl RustCord {
                 Choice::CopyLink => self.copy_link(c, id),
                 Choice::Speak => self.speak(c, id),
                 Choice::StopSpeaking => self.stop_speaking(),
+                Choice::Report => self.open_report(super::report::About::Message(Box::new(m.clone()))),
                 Choice::Delete => self.ask_delete(m.clone()),
                 Choice::CopyId => ctx.copy_text(m.id.to_string()),
                 Choice::Plugin(p, a) => self.run_plugin_action(c, id, p, a),

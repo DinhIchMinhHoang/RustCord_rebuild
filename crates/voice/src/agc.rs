@@ -36,7 +36,16 @@ pub(crate) struct Agc {
     /// The linear gain the last frame ended on, so gain changes ramp instead of stepping.
     applied: f32,
     speech_db: Option<f32>,
-    floor_db: f32,
+    /// Background level (dBFS), taken from the first live frame, so a fan already running
+    /// when the call begins isn't heard as speech above a fixed guess.
+    floor_db: Option<f32>,
+    /// Digital-silence frames in a row: a zero-padded capture start or a short dropout
+    /// doesn't pull the background down to -100 dBFS.
+    silent_frames: u8,
+    /// Short-term level, and frames in a row within 2 dB of it: a fan that steps up
+    /// mid-call is taken into the background within about a second.
+    level_avg: f32,
+    steady_frames: u8,
     speech_frames: u32,
     /// Set while the last frame wasn't speech: the gain may fall, and rises only as far as
     /// [`HELD_GAIN_DB`].
@@ -51,7 +60,10 @@ impl Default for Agc {
             gain_db: 0.0,
             applied: 1.0,
             speech_db: None,
-            floor_db: -60.0,
+            floor_db: None,
+            silent_frames: 0,
+            level_avg: -60.0,
+            steady_frames: 0,
             speech_frames: 0,
             hold: false,
             held_frames: 0,
@@ -63,8 +75,8 @@ impl Agc {
     /// Raises `frame` in place; returns the gain it ended on, in dB.
     pub fn apply(&mut self, frame: &mut Frame) -> f32 {
         let level = crate::activity::level_db(frame);
-        self.floor_db = level.min(self.floor_db + FLOOR_RISE_DB);
-        if level > QUIETEST_SPEECH_DB && level > self.floor_db + SPEECH_ABOVE_FLOOR_DB {
+        let floor = self.background(level);
+        if floor.is_some_and(|floor| level > QUIETEST_SPEECH_DB && level > floor + SPEECH_ABOVE_FLOOR_DB) {
             let speech = self.speech_db.map_or(level, |speech| speech + (level - speech) * 0.05);
             self.speech_db = Some(speech);
             let step = if self.speech_frames < START_FRAMES { START_DB } else { RISE_DB };
@@ -99,6 +111,28 @@ impl Agc {
         }
         self.applied = end;
         20.0 * end.log10()
+    }
+
+    /// Takes a frame's `level` into the background estimate.
+    fn background(&mut self, level: f32) -> Option<f32> {
+        if level <= -90.0 {
+            self.silent_frames = self.silent_frames.saturating_add(1);
+            self.steady_frames = 0;
+            if self.silent_frames >= 5 {
+                self.floor_db = Some(level);
+            }
+            return self.floor_db;
+        }
+        self.silent_frames = 0;
+        if self.floor_db.is_none() {
+            self.level_avg = level;
+        } else {
+            self.steady_frames = if (level - self.level_avg).abs() < 2.0 { self.steady_frames.saturating_add(1) } else { 0 };
+            self.level_avg += 0.15 * (level - self.level_avg);
+        }
+        let rise = if self.steady_frames >= 25 { 1.0 } else { FLOOR_RISE_DB };
+        self.floor_db = Some(self.floor_db.map_or(level, |floor| level.min(floor + rise)));
+        self.floor_db
     }
 }
 
@@ -138,6 +172,18 @@ mod tests {
             gain = agc.apply(&mut tone(-62.0, n * 960));
         }
         assert!(gain < 1.0, "steady room noise is not speech: {gain}");
+    }
+
+    #[test]
+    fn a_fan_running_from_the_first_frame_is_not_raised() {
+        let mut agc = Agc::default();
+        let mut gain = 0.0f32;
+        for n in 0..500 {
+            // A zero-padded capture start, then the fan.
+            let mut frame = if n < 3 { [0.0; 960] } else { tone(-45.0, n * 960) };
+            gain = gain.max(agc.apply(&mut frame));
+        }
+        assert!(gain < 1.0, "a fan is not speech: {gain}");
     }
 
     #[test]

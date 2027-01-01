@@ -103,8 +103,9 @@ impl RustCord {
         } else {
             Duration::from_secs(10)
         };
-        // A track that has just ended: the next one is asked for straight away.
-        let ended = playing && sp.now.as_ref().is_some_and(|p| p.duration_ms > 0 && sp.progress() >= p.duration_ms);
+        // A track that has just ended: the next one is asked for straight away
+        // (once: an answer that failed leaves it on screen).
+        let ended = playing && sp.error.is_none() && sp.now.as_ref().is_some_and(|p| p.duration_ms > 0 && sp.progress() >= p.duration_ms);
         let due = sp.asked.is_none_or(|t| t.elapsed() >= every || (ended && t.elapsed() >= Duration::from_secs(1)));
         if due && !sp.waiting {
             self.spotify_panel.asked = Some(Instant::now());

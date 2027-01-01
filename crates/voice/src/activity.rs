@@ -30,6 +30,7 @@ pub(crate) fn level_db(frame: &[f32; 960]) -> f32 {
 /// each burst of speech is sent 20 ms later for it.
 #[derive(Default)]
 pub(crate) struct InputGate {
+    effects: crate::effects::Processor,
     remaining: u8,
     gain: f32,
     /// The last frame the gate dropped.
@@ -43,21 +44,37 @@ impl InputGate {
             self.gain = 1.0;
             self.remaining = 0;
             self.forget();
+            self.effects.apply(&mut [], frame);
             return true;
         };
         let closing = self.remaining > 0;
         let held = threshold == i16::MIN;
-        let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { 3.0 } else { 0.0 };
-        if level_db(frame) > threshold {
+        // Push to Talk let go: closed at once, without the 200 ms release (its release
+        // delay has run out by now).
+        let shut = threshold == i16::MAX;
+        // (Never under the quietest level, or digital silence would hold it open.)
+        let threshold = (f32::from(threshold.clamp(-100, 0)) - if closing { 3.0 } else { 0.0 }).max(-100.0);
+        if shut {
+            self.remaining = 0;
+        } else if level_db(frame) > threshold {
             self.remaining = 10;
         } else {
             self.remaining = self.remaining.saturating_sub(1);
         }
         let open = self.remaining > 0;
+        if shut && self.gain == 0.0 {
+            // (Nor is any of it kept: it must not go out as a lead-in once the key is held.)
+            self.forget();
+            frame.fill(0.0);
+            self.effects.reset();
+            return false;
+        }
         let audible = open || self.gain > 0.0;
         if !audible {
             self.previous = Some(*frame);
             frame.fill(0.0);
+            // No closed-gate speech in an echo or pitch delay.
+            self.effects.reset();
             return false;
         }
         // Opening from silence: the ramp goes on the lead-in. Push to Talk sends nothing
@@ -71,6 +88,7 @@ impl InputGate {
             self.lead = Some(lead);
         }
         self.ramp(frame, open);
+        self.effects.apply(self.lead.as_mut_slice(), frame);
         true
     }
     fn ramp(&mut self, frame: &mut [f32; 960], open: bool) {
@@ -92,7 +110,7 @@ impl InputGate {
 
 pub(crate) fn hold_at(energy: f32, previous: u8, threshold: i16) -> u8 {
     if energy.is_finite()
-        && energy > 960.0 * 10.0_f32.powf(f32::from(threshold.clamp(-80, 0)) / 10.0)
+        && energy > 960.0 * 10.0_f32.powf(f32::from(threshold.clamp(-100, 0)) / 10.0)
     {
         10
     } else {
@@ -103,6 +121,21 @@ pub(crate) fn hold_at(energy: f32, previous: u8, threshold: i16) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_key_let_go_closes_the_gate_at_once_and_leaves_nothing_behind() {
+        for before in [i16::MIN, -55] {
+            let mut gate = InputGate::default();
+            assert!(gate.apply(&mut [0.1; 960], Some(before)));
+            // The frame the key changes on fades out in 5 ms, and that was it.
+            let mut last = [0.1; 960];
+            assert!(gate.apply(&mut last, Some(i16::MAX)));
+            assert!(last[0] > 0.09 && last[240..] == [0.0; 720]);
+            let mut cough = [0.5; 960];
+            assert!(!gate.apply(&mut cough, Some(i16::MAX)) && cough == [0.0; 960]);
+            // Back to voice activity: the cough isn't sent as the next word's start.
+            assert!(gate.apply(&mut [0.1; 960], Some(-55)) && gate.take_lead().is_none());
+        }
+    }
     // Device-free part of Serein's `audio::debug_processing_check`.
     #[test]
     fn energy_gate_opens_ramps_and_releases_after_200ms() {

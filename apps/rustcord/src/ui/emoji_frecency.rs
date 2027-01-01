@@ -215,15 +215,11 @@ impl RustCord {
         if let Some(r) = self.api_take("expr:emoji-sync") {
             let sent = std::mem::take(&mut self.compose.emoji_sent);
             match r {
-                Ok(v) if v["out_of_date"].as_bool() == Some(true) => {
-                    // Changed elsewhere meanwhile: fetch it, RustCord's go on top, try again.
-                    log::info!("emoji frecency: changed elsewhere, merging");
-                    self.compose.frecency_at = None;
-                    self.want_frecency();
-                    self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER);
-                }
                 Ok(v) => {
-                    let n = sent.min(self.compose.emoji_pending.len());
+                    // (Changed elsewhere meanwhile: Discord took none, and says
+                    // what it has now. They go with the next one you use.)
+                    let took = if v["out_of_date"].as_bool() == Some(true) { 0 } else { sent };
+                    let n = took.min(self.compose.emoji_pending.len());
                     self.compose.emoji_pending.drain(..n);
                     if let Some(f) = v["settings"].as_str().and_then(|s| discord::settings_proto::decode_frecency(s).ok()) {
                         self.compose.frecency = Some(f);
@@ -231,10 +227,7 @@ impl RustCord {
                     }
                     log::info!("emoji frecency: sent {n} uses");
                 }
-                Err(e) => {
-                    log::warn!("emoji frecency: {e}");
-                    self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER * 4);
-                }
+                Err(e) => log::warn!("emoji frecency: {e}"),
             }
         }
         let due = self.compose.emoji_sync_at.is_some_and(|t| Instant::now() >= t);

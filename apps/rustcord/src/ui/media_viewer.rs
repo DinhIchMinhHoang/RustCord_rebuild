@@ -161,17 +161,23 @@ impl RustCord {
         let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
+        // Shrunk to fit, never blown up (a 256 px avatar stays 256 px).
+        let fit = |n: egui::Vec2| n * (room.width() / n.x).min(room.height() / n.y).min(1.0);
+        let known = v.size.map(|(w, h)| vec2(w, h)).filter(|n| n.min_elem() > 0.0);
+        // (A GIF has as many pixels as the screen shows of it.)
+        let shown = known.map_or(room.size(), fit);
+        let px = shown * ctx.pixels_per_point();
         let uri = v
             .video
             .as_deref()
-            .and_then(|clip| crate::video::current_frame(ctx, clip, super::animating()))
-            .unwrap_or_else(|| super::anim(&v.image));
+            .and_then(|clip| crate::video::current_frame(ctx, &crate::video::shown_key(clip, px.x, px.y), super::animating()))
+            .unwrap_or_else(|| super::anim_sized(&v.image, Some(px)));
         let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
-            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
-            _ => v.size.map(|(w, h)| vec2(w, h)),
+            // (A clip's frames can be smaller than the clip is.)
+            Ok(egui::load::TexturePoll::Ready { texture }) if known.is_none() || crate::video::split_frame_uri(&uri).is_none() => Some(texture.size),
+            _ => known,
         };
-        // Shrunk to fit, never blown up (a 256 px avatar stays 256 px).
-        let fitted = natural.map(|n| n * (room.width() / n.x).min(room.height() / n.y).min(1.0));
+        let fitted = natural.map(fit);
 
         egui::Area::new(egui::Id::new("media_viewer")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
             let (_, scrim) = ui.allocate_exact_size(screen.size(), Sense::click());

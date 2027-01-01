@@ -75,6 +75,17 @@ pub fn set_debug(on: bool) {
     }
 }
 
+/// The logs of earlier runs, the newest first.
+const EARLIER_LOGS: [&str; 5] = ["rustcord-previous.log", "rustcord-previous-2.log", "rustcord-previous-3.log", "rustcord-previous-4.log", "rustcord-previous-5.log"];
+
+/// The last run's log moves over to the earlier ones, of which the oldest goes.
+fn keep_log(dir: &std::path::Path) {
+    for pair in EARLIER_LOGS.windows(2).rev() {
+        let _ = std::fs::rename(dir.join(pair[0]), dir.join(pair[1]));
+    }
+    let _ = std::fs::rename(dir.join("rustcord.log"), dir.join(EARLIER_LOGS[0]));
+}
+
 /// Set up logging (stderr + `<config>/rustcord.log`, fresh each run), the panic
 /// hook and the Windows crash handler.
 pub fn init() {
@@ -89,10 +100,10 @@ pub fn init() {
         let _ = std::fs::create_dir_all(&d);
         names.iter().find_map(|name| {
             let path = d.join(name);
-            // The last run's log is kept once (`rustcord-previous.log`): a call that
-            // misbehaved yesterday can still be read after a restart.
+            // Earlier runs' logs are kept: a call that misbehaved yesterday can
+            // still be read after a restart.
             if *name == "rustcord.log" && std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
-                let _ = std::fs::rename(&path, d.join("rustcord-previous.log"));
+                keep_log(&d);
             }
             let f = File::create(&path).ok()?;
             let _ = LOG_PATH.set(path);

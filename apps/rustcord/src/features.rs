@@ -164,6 +164,9 @@ pub struct ComposeTools {
     /// You clicked away from this channel's message box: it stays without the
     /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
+    /// Nothing had the keys last frame (Escape takes focus away before the
+    /// message box sees it).
+    pub keys_free: bool,
     /// Discord's "Your message is too long." alert: (the message's length,
     /// the limit, and the channel whose message "Upload as File" turns into
     /// message.txt, offered without Nitro where files may be attached).
@@ -471,6 +474,8 @@ pub struct GifPicker {
     pub edited: Option<std::time::Instant>,
     /// Every clip and still the picker has shown: let go when it closes.
     pub shown: std::collections::HashSet<String>,
+    /// The list drawn last: another one starts at its top.
+    pub place: Option<(GifPage, String)>,
 }
 
 /// Something chosen in the emoji picker.
@@ -1106,6 +1111,11 @@ impl RustCord {
     /// FakeNitro's settings, while it's on.
     pub fn fake_nitro(&self) -> Option<rencord::plugins::fake_nitro::Options> {
         self.rencord.enabled(rencord::plugins::fake_nitro::ID).map(|p| rencord::plugins::fake_nitro::Options::new(&p.settings))
+    }
+
+    /// MicSoundboard's live application audio (name, volume), while it's on.
+    pub fn mic_app(&self) -> Option<(String, f32)> {
+        self.rencord.enabled(rencord::plugins::mic_soundboard::ID).and_then(|p| rencord::plugins::mic_soundboard::app_source(&p.settings))
     }
 
     /// MicSoundboard's settings, while it's on.
@@ -1924,6 +1934,7 @@ impl RustCord {
             results: cached.map(Ok),
             edited: None,
             shown: Default::default(),
+            place: None,
         });
         // (Back from another tab to the Trending page.)
         if self.compose.expression.as_ref().is_some_and(|p| p.gif_page == GifPage::Trending) {

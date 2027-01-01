@@ -60,6 +60,7 @@ async fn handshake(ws: &mut WebSocketStream<TcpStream>, udp: &UdpSocket) -> Sock
 }
 fn local_credentials(server: u64) -> Credentials {
     Credentials {
+        stage: false,
         user: 1,
         server,
         channel: 3,

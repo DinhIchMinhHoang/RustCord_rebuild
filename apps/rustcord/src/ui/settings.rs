@@ -11,6 +11,7 @@
 
 use super::button::{Button, Size};
 use super::plugin_search::{self, Filter};
+use super::soundboard::MicApps;
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
@@ -67,6 +68,44 @@ fn value_text(v: &SettingValue) -> String {
         SettingValue::Number(n) => n.to_string(),
         SettingValue::Bool(b) => b.to_string(),
     }
+}
+
+/// MicSoundboard's application audio source: a list of the other applications
+/// playing sound now, plus Off, with a Refresh button (the listing runs off
+/// the UI thread).
+fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: &str, words: &[String], apps: &mut MicApps) -> Option<SettingValue> {
+    let mut out = None;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    ui.label(plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body, t.header_primary, f32::INFINITY));
+    apps.poll(ui.ctx());
+    apps.ensure_listed();
+    let current = current.trim();
+    let chosen = if current.is_empty() { crate::i18n::tr("Off").to_string() } else { current.to_string() };
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 96.0).max(140.0);
+        crate::ui::select::Select::from_id_salt(("mic_app_source", salt)).width(width).selected_text(chosen).show_ui(ui, |ui| {
+            if crate::ui::select::option(ui, current.is_empty(), crate::i18n::tr("Off")).clicked() {
+                out = Some(SettingValue::Text(String::new()));
+            }
+            let mut names = apps.names.clone();
+            if !current.is_empty() && !names.iter().any(|name| name == current) {
+                names.push(current.to_string());
+            }
+            for name in names {
+                if crate::ui::select::option(ui, current == name.as_str(), &name).clicked() {
+                    out = Some(SettingValue::Text(name));
+                }
+            }
+        });
+        if ui.button(crate::i18n::tr("Refresh")).clicked() {
+            apps.refresh();
+        }
+    });
+    if !def.description.is_empty() {
+        ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
+    }
+    ui.add_space(8.0);
+    out
 }
 
 /// Generic widget for a declarative plugin setting. Returns the new value if changed.
@@ -523,6 +562,9 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
         if i != at {
             picked = Some(i);
         }
+    }
+    if let Some(to) = super::slider_keys::moved(ui, &resp, at as f32, n as f32) {
+        picked = Some(to.round() as usize);
     }
     let at = picked.unwrap_or(at);
     ui.painter().rect_filled(track, 4.0, overlay(0.24));
@@ -3317,7 +3359,12 @@ impl RustCord {
                         .open(open)
                         .show(ui, |ui| {
                             for def in e.settings.defs() {
-                                if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), &words) {
+                                let changed = if e.meta.id == rencord::plugins::mic_soundboard::ID && def.key == "appSource" {
+                                    mic_app_widget(ui, t, i, def, &e.settings.text(def.key), &words, &mut self.soundboard.mic_apps)
+                                } else {
+                                    setting_widget(ui, t, i, def, e.settings.get(def.key), &words)
+                                };
+                                if let Some(v) = changed {
                                     changes.push((i, def.key, v));
                                 }
                             }
@@ -3332,6 +3379,7 @@ impl RustCord {
             }
             ui.add_space(8.0);
         }
+        let touched = !toggles.is_empty() || !changes.is_empty();
         for (i, on) in toggles {
             self.rencord.set_enabled(i, on);
             // (Switched off, the Spotify player forgets what it showed.)
@@ -3341,6 +3389,9 @@ impl RustCord {
         }
         for (i, key, value) in changes {
             self.rencord.set_setting(i, key, value);
+        }
+        if touched {
+            self.apply_audio_plugins();
         }
     }
 
@@ -3665,6 +3716,29 @@ impl RustCord {
         ui.add_space(8.0);
     }
 
+    /// Push to Talk's release delay, as Discord's slider under the shortcut.
+    fn ptt_release_row(&mut self, ui: &mut Ui, t: &Theme) {
+        use crate::hotkey::{RELEASE_MAX_MS, RELEASE_MIN_MS};
+        const MIN: f32 = RELEASE_MIN_MS as f32;
+        const SPAN: f32 = (RELEASE_MAX_MS - RELEASE_MIN_MS) as f32;
+        // (Whole tens of ms: a pixel of the slider is about five.)
+        let ms = |v: f32| ((v + MIN) / 10.0).round() * 10.0;
+        field_label(ui, t, "Push-to-Talk Release Delay");
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+        let mut v = (self.voice_ui.prefs.ptt_release_ms as f32 - MIN).clamp(0.0, SPAN);
+        let (changed, done) = super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_ptt_release"), track, &mut v, SPAN, |v| format!("{:.0} ms", ms(v)));
+        if changed || done {
+            self.voice_ui.prefs.ptt_release_ms = ms(v) as u32;
+            if done {
+                self.voice_ui.changed();
+            } else {
+                self.voice_ui.apply();
+            }
+        }
+        ui.add_space(6.0);
+        note(ui, t, "How long your microphone stays on after you let go of the shortcut, so the end of a sentence isn't cut off.");
+    }
+
     /// A toggle keybind is being recorded in Settings: its shortcut, pressed
     /// now, must not toggle.
     pub(crate) fn recording_toggle_key(&self) -> bool {
@@ -3715,7 +3789,7 @@ impl RustCord {
             });
         });
         if recording {
-            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key or a side mouse button.");
+            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, press two keys together, or press an F key or a side mouse button.");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             let other = match which {
                 Toggle::Mute => Toggle::Deafen,
@@ -3839,6 +3913,43 @@ impl RustCord {
         }
     }
 
+    /// One slider per kind of sound. The per-person volumes in a call apply on top.
+    fn audio_mixer(&mut self, ui: &mut Ui, t: &Theme) {
+        let w = ui.available_width().min(420.0);
+        let prefs = &mut self.voice_ui.prefs;
+        let (mut apply, mut save) = (false, false);
+        for (title, value) in [("Voices in calls", &mut prefs.voices_volume), ("Streams you watch", &mut prefs.streams_volume), ("Soundboard Volume", &mut prefs.soundboard_volume)] {
+            field_label(ui, t, title);
+            let r = volume_slider(ui, t, value, 100.0, w);
+            apply |= r.changed();
+            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            ui.add_space(12.0);
+        }
+        if save {
+            self.voice_ui.changed();
+        }
+        if apply {
+            self.voice_ui.apply();
+        }
+        field_label(ui, t, "Notification Volume");
+        let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            self.save_prefs();
+        }
+        ui.add_space(12.0);
+        field_label(ui, t, "Videos, music and voice messages");
+        let mut media = if self.prefs.media_muted { 0.0 } else { self.prefs.media_volume * 100.0 };
+        let r = volume_slider(ui, t, &mut media, 100.0, w);
+        if r.changed() || r.drag_stopped() {
+            self.audio.mix_media(media / 100.0);
+            if let Some(video) = &mut self.video_player {
+                video.set_volume(media / 100.0);
+            }
+            self.remember_media_volume(!r.dragged());
+        }
+        ui.add_space(16.0);
+    }
+
     /// Voice & Video, like Discord's but only what matters: microphone and
     /// speaker (System Default follows Windows), their volumes, a mic test and
     /// the input profile. Everything applies to a call in progress at once.
@@ -3902,6 +4013,12 @@ impl RustCord {
         ui.add_space(22.0);
         let testing = self.voice_ui.mic_testing();
         let auto = self.voice_ui.prefs.auto_sensitivity_on();
+        // The microphone's level right now: the mic test's, or the call's.
+        let in_call = self.voice.as_ref().is_some_and(|v| v.connected) && !self.self_mute && !self.self_deaf;
+        let mut live = if in_call { voice::call_input_level_db() } else { -100.0 };
+        if in_call {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             let b = primary_button(ui, t, if testing { "Stop Testing" } else { "Mic Test" });
@@ -3909,7 +4026,10 @@ impl RustCord {
                 self.voice_ui.toggle_mic_test();
             }
             let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
-            mic_meter(ui, if testing { meter } else { -100.0 }, self.voice_ui.prefs.meter_mark(), ui.available_width());
+            if testing {
+                live = meter;
+            }
+            mic_meter(ui, live, self.voice_ui.prefs.meter_mark(), ui.available_width());
             if testing {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -3927,19 +4047,23 @@ impl RustCord {
         // Discord's switch. It uses noise suppression's speech detection, so it is
         // offered while noise suppression is on (and costs nothing extra).
         if self.voice_ui.prefs.voice_isolation {
-            if let Some(v) = toggle_row(ui, t, "Automatically determine input sensitivity", "", self.voice_ui.prefs.auto_sensitivity()) {
+            if let Some(v) = toggle_row(ui, t, "Automatically determine input sensitivity", "Turn this off to set the level yourself with a slider.", self.voice_ui.prefs.auto_sensitivity()) {
                 self.voice_ui.prefs.automatic_sensitivity = Some(v);
                 self.voice_ui.changed();
             }
         }
         // The slider is for setting it yourself, as in Discord.
         if !auto {
-            let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
-            let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
-            let (changed, done) =
-                super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+            // The level in numbers sits beside it, while there is one.
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width().min(490.0), 24.0), Sense::hover());
+            let track = row.with_max_x(row.right() - 70.0);
+            let mut db = self.voice_ui.prefs.input_sensitivity;
+            let (changed, done) = super::voice_menu::paint_sensitivity(ui, egui::Id::new("settings_in_sens"), track, &mut db, live);
+            if live > super::voice_menu::QUIETEST_DB {
+                ui.painter().text(row.right_center(), Align2::RIGHT_CENTER, format!("{live:.0} dB"), egui::FontId::proportional(14.0), t.text_normal);
+            }
             if changed || done {
-                self.voice_ui.prefs.set_input_sensitivity(v - 70.0);
+                self.voice_ui.prefs.set_input_sensitivity(db);
                 if done {
                     self.voice_ui.changed();
                 } else {
@@ -3955,6 +4079,8 @@ impl RustCord {
                 .size(13.0)
                 .color(t.text_muted),
             );
+        } else {
+            mic_meter(ui, live, -100.0, ui.available_width().min(420.0));
         }
 
         ui.add_space(16.0);
@@ -4019,6 +4145,7 @@ impl RustCord {
         if ptt {
             ui.add_space(8.0);
             self.ptt_shortcut_row(ui, t);
+            self.ptt_release_row(ui, t);
         }
         ui.add_space(12.0);
         self.speaking_ring_ui(ui, t);
@@ -4028,6 +4155,10 @@ impl RustCord {
 
         section(ui, t, 2, "Streaming");
         self.proto_toggle(ui, t, &[5, 10], "Show Stream Previews", "Allows others to see a preview of your stream before they join.", true, false, true);
+        if let Some(on) = toggle_row(ui, t, "Switch Voice Channel Warning", "Show a confirmation prompt before switching to a different voice channel.", self.voice_ui.prefs.warn_before_switch) {
+            self.voice_ui.prefs.warn_before_switch = on;
+            self.voice_ui.changed();
+        }
         #[cfg(windows)]
         if let Some(on) = toggle_row(
             ui,
@@ -4086,15 +4217,9 @@ impl RustCord {
         }
 
         section(ui, t, 4, "Soundboard");
-        field_label(ui, t, "Soundboard Volume");
-        let w = ui.available_width().min(420.0);
-        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.soundboard_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-            self.voice_ui.changed();
-        }
-        note(ui, t, "Control how loud sounds are for you personally.");
-        ui.add_space(16.0);
+        self.audio_mixer(ui, t);
         self.entrance_sounds_setting(ui, t);
+        self.entrance_file_setting(ui, t);
 
         #[cfg(windows)]
         {
@@ -4160,6 +4285,11 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) 
             resp.mark_changed();
         }
     }
+    // shortcut: a held key reports `changed` each repeat, so callers save each time.
+    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
+        *value = v;
+        resp.mark_changed();
+    }
     let frac = (*value / max).clamp(0.0, 1.0);
     let x = track.left() + frac * track.width();
     let p = ui.painter();
@@ -4190,7 +4320,7 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) 
 /// at which RustCord starts sending, bright above it.
 pub fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width.max(60.0), 32.0), Sense::hover());
-    let norm = |db: f32| ((db + 70.0) / 60.0).clamp(0.0, 1.0);
+    let norm = |db: f32| ((db + 100.0) / 100.0).clamp(0.0, 1.0);
     let (level, gate) = (norm(level_db), norm(threshold_db));
     let n = ((rect.width() + 3.0) / 6.0).floor().max(1.0) as usize;
     let green = crate::voice_call::VOICE_GREEN;

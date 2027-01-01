@@ -642,6 +642,9 @@ struct Ss {
     // Server → Overview
     guild: Option<Edit<GuildDraft>>,
     icon: IconEdit,
+    /// A picture in "Edit Image": the icon, or (`crop_field`) a banner / splash.
+    crop: Option<super::crop::Crop>,
+    crop_field: Option<&'static str>,
     // Server → Server Tag
     tag: Option<Edit<TagDraft>>,
     tag_ui: TagUi,
@@ -677,6 +680,8 @@ impl Ss {
             pending: Vec::new(),
             guild: None,
             icon: IconEdit::Keep,
+            crop: None,
+            crop_field: None,
             tag: None,
             tag_ui: TagUi::default(),
             role_sel: None,
@@ -767,6 +772,8 @@ enum Act {
     Save,
     Refetch(String, String),
     PickIcon,
+    /// Boost Perks: a new "banner" or "splash".
+    PickBackground(&'static str),
     CreateRole,
     DuplicateRole(Id),
     DeleteRole(Id),
@@ -1006,7 +1013,7 @@ impl RustCord {
         self.ss_poll(&mut st);
         forum_settings::take_emoji(ctx, &mut st);
         let mut acts = Vec::new();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
+        if st.crop.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
             if st.modal.is_some() {
                 st.modal = None;
             } else if st.tag_ui.colors_open {
@@ -1025,6 +1032,18 @@ impl RustCord {
             // The emoji picker a forum's settings opened stays above the tag dialog.
             if self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, crate::features::PickerTarget::Settings { .. })) {
                 ctx.set_sublayer(egui::LayerId::new(Order::Tooltip, egui::Id::new("ss_modal")), egui::LayerId::new(Order::Tooltip, egui::Id::new("emoji_picker")));
+            }
+        }
+        if st.crop.is_some() {
+            acts.clear();
+            if let Some(img) = super::crop::Crop::show(&mut st.crop, ctx, &t) {
+                match (st.crop_field, st.target) {
+                    (Some(field), Target::Server(g)) => self.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(json!({ field: img.data_uri }))),
+                    (Some(_), _) => {}
+                    (None, _) => {
+                        st.icon = IconEdit::New { data_uri: img.data_uri.into(), preview: img.bytes, uri: format!("bytes://ss-icon-{}.png", next_seq()) }
+                    }
+                }
             }
         }
         for a in acts {
@@ -1466,17 +1485,19 @@ impl RustCord {
             }
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
-            Act::PickIcon => {
-                let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+            Act::PickIcon | Act::PickBackground(_) => {
+                let field = if let Act::PickBackground(key) = act { Some(key) } else { None };
+                let (title, size, limit, aspect) = match field {
+                    Some(_) => ("Choose an image", 1920, 10 << 20, 16.0 / 9.0),
+                    None => ("Choose a server icon", 1024, 8 << 20, 1.0),
+                };
+                let Some(path) = rfd::FileDialog::new().set_title(tr(title)).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
-                match prepare_image(&path, 1024, 8 << 20) {
+                match prepare_image(&path, size, limit) {
                     Ok(img) => {
-                        st.icon = IconEdit::New {
-                            data_uri: img.data_uri.into(),
-                            preview: img.bytes,
-                            uri: format!("bytes://ss-icon-{}.png", next_seq()),
-                        }
+                        st.crop = Some(super::crop::Crop::new(img.bytes, aspect));
+                        st.crop_field = field;
                     }
                     Err(e) => self.toast(e, true),
                 }
@@ -1645,21 +1666,6 @@ impl RustCord {
                 }
             }
             Act::Run(f) => f(self),
-        }
-    }
-
-    /// Boost Perks: pick an image and save it as the server's `field`
-    /// ("banner" or "splash") right away.
-    fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
-            return;
-        };
-        match prepare_image(&path, 1920, 10 << 20) {
-            Ok(img) => {
-                let body = json!({ field: img.data_uri });
-                self.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(body));
-            }
-            Err(e) => self.toast(e, true),
         }
     }
 
@@ -2318,7 +2324,7 @@ impl RustCord {
             let has = self.api_result(&tag_guild(g)).and_then(|r| r.as_ref().ok()).is_some_and(|v| v[field].is_string());
             ui.horizontal(|ui| {
                 if btn(ui, t, Btn::Primary, "Upload Image", true).clicked() {
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_upload_guild_image(g, key))));
+                    acts.push(Act::PickBackground(key));
                 }
                 if has && btn(ui, t, Btn::Secondary, "Remove", true).clicked() {
                     let body = json!({ key: Value::Null });

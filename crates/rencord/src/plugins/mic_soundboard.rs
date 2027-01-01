@@ -29,7 +29,7 @@ impl Plugin for MicSoundboard {
         PluginMeta {
             id: ID,
             name: "MicSoundboard",
-            description: "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice.",
+            description: "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice. Also plays another application's live audio through your mic, with its own volume.",
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
@@ -38,6 +38,8 @@ impl Plugin for MicSoundboard {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![
+            SettingDef::text("appSource", "Application audio", "Play another application's live audio through your mic, by the name it plays under here (for example Spotify). Not available on macOS. Leave empty to turn it off.", "Spotify", false),
+            SettingDef::number("appVolume", "Application volume", "How loud the application's audio sent through your mic is, in percent.", 100.0, 0.0, 200.0),
             SettingDef::number("micVolume", "Mic volume", "How loud sounds sent through your mic are, in percent. The sound's own volume and your Soundboard Volume apply too.", 100.0, 0.0, 200.0),
             SettingDef::bool("alwaysMic", "Always send through the mic", "Send every sound through your mic, even where Discord's soundboard would play it.", false),
         ]
@@ -56,6 +58,15 @@ impl Default for Options {
     fn default() -> Self {
         Self { volume: 1.0, always_mic: false }
     }
+}
+
+/// The application whose live audio goes through the mic and its volume (0 to 2), or
+/// `None` while none is chosen. It follows [`route`]'s rules for muted and friends.
+pub fn app_source(s: &PluginSettings) -> Option<(String, f32)> {
+    let app = s.text("appSource").trim().to_string();
+    let percent = s.number("appVolume");
+    let volume = if percent.is_finite() { (percent / 100.0).clamp(0.0, 2.0) as f32 } else { 1.0 };
+    (!app.is_empty()).then_some((app, volume))
 }
 
 impl Options {

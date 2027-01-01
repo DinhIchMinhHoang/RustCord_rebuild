@@ -691,6 +691,10 @@ pub struct UserProfile {
     pub connected_accounts: Vec<ConnectedAccount>,
     /// Profile widgets (favourite / current / played games: "Game Collection").
     pub widgets: Vec<ProfileWidget>,
+    /// `{ "<wishlist id>": { "visibility": 1, … } }`; null without one.
+    pub wishlist_settings: serde_json::Value,
+    /// A private profile: its wishlist is yours alone to see.
+    pub private: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1031,6 +1035,8 @@ pub struct Guild {
     pub premium_subscription_count: Option<u32>,
     /// Show the "Boost Goal" bar in the channel list.
     pub premium_progress_bar_enabled: Option<bool>,
+    /// The inactive channel: coming back from it asks nothing.
+    pub afk_channel_id: Option<Id>,
     pub features: Option<Vec<String>>,
     /// Features the server bought with Boosts (`premium_features.features`:
     /// GUILD_TAGS, ENHANCED_ROLE_COLORS, …); None when Discord didn't say.
@@ -1076,6 +1082,9 @@ impl Guild {
         }
         if let Some(b) = v["premium_progress_bar_enabled"].as_bool() {
             self.premium_progress_bar_enabled = Some(b);
+        }
+        if let Some(c) = v.get("afk_channel_id") {
+            self.afk_channel_id = Id::from_value(c);
         }
         if let Some(f) = v["features"].as_array() {
             self.features = Some(f.iter().filter_map(|s| s.as_str().map(String::from)).collect());

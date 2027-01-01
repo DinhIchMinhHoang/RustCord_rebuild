@@ -104,6 +104,7 @@ pub const TAB_ACTIVITY: u8 = 0;
 pub const TAB_FRIENDS: u8 = 1;
 pub const TAB_SERVERS: u8 = 2;
 pub const TAB_BOARD: u8 = 3;
+const TAB_WISHLIST: u8 = 5;
 /// A bot's profile: its bio, roles and dates.
 pub const TAB_BIO: u8 = 4;
 /// Not chosen yet: the profile's first tab, as Discord opens it (the Board
@@ -1798,6 +1799,22 @@ impl RustCord {
                 });
             }
 
+            // Their friend request, to answer.
+            if !is_me && edit.is_none() && self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 3) {
+                ui.add_space(12.0);
+                ui.label(RichText::new(crate::i18n::trf("{username} sent you a friend request.", &[("username", &user.display_name())])).size(14.0).color(t.text_normal));
+                ui.horizontal_wrapped(|ui| {
+                    use super::button::{Button, Size};
+                    let live = !self.relationship_pending(user.id);
+                    if Button::primary("Accept").size(Size::Sm).enabled(live).show(ui, t).clicked() {
+                        out.friend = Some(true);
+                    }
+                    if Button::secondary("Ignore").size(Size::Sm).enabled(live).show(ui, t).clicked() {
+                        out.friend = Some(false);
+                    }
+                });
+            }
+
             // "1 Mutual Friend • 6 Mutual Servers" under the badges.
             if expandable && !is_me {
                 if let Some(p) = profile {
@@ -2505,6 +2522,9 @@ impl RustCord {
     fn friend_click(&mut self, user: &User, add: bool) {
         if add {
             self.relationship(user.id, true, "User Profile");
+        } else if self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 3) {
+            // (Ignoring their request: nothing of yours to confirm.)
+            self.relationship(user.id, false, "User Profile");
         } else {
             self.remove_friend = Some((user.id, user.username.clone()));
         }
@@ -2680,6 +2700,7 @@ impl RustCord {
             Invite(Id),
             Ignore(bool),
             Block(bool),
+            Report,
             Copy(String),
         }
         let mut pick = None;
@@ -2724,6 +2745,9 @@ impl RustCord {
                     }
                     if row(ui, if blocked { "Unblock" } else { "Block" }, true, None) {
                         pick = Some(Pick::Block(!blocked));
+                    }
+                    if !user.system && row(ui, "Report User Profile", true, None) {
+                        pick = Some(Pick::Report);
                     }
                 }
                 super::ctx_separator(ui, &t);
@@ -2799,6 +2823,10 @@ impl RustCord {
             Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
             Some(Pick::Block(on)) => self.set_blocked(user.id, on, "user profile overflow menu"),
+            Some(Pick::Report) => {
+                self.profile = None;
+                self.open_report(super::report::About::User(Box::new(user), guild));
+            }
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
             None => {}
@@ -3330,6 +3358,7 @@ impl RustCord {
     pub fn open_full_profile_on(&mut self, user: User, guild: Option<Id>, tab: u8) {
         self.want_profile(user.id, guild);
         self.tag_picker = None;
+        self.forget_failed_wishlists();
         self.full_profile = Some(crate::features::FullProfile { user, guild, tab, opened_frame: self.ctx.cumulative_pass_nr() });
     }
 
@@ -3493,13 +3522,19 @@ impl RustCord {
                 _ => crate::i18n::trf(many, &[("n", &n)]),
             };
             // Discord's tabs: Board (their game widgets) when they have any,
-            // Activity, then the mutuals for other people.
+            // Activity, their Wishlist if there's something on it, then the
+            // mutuals for other people.
+            let wishlist = profile.as_ref().and_then(|p| super::wishlist::available(p, is_me));
+            let wishes = wishlist.and_then(|w| self.wishlist(w, user.id));
             let has_board = profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
             let mut labels: Vec<(u8, String)> = Vec::new();
             if has_board {
                 labels.push((TAB_BOARD, crate::i18n::tr("Board").to_string()));
             }
             labels.push((TAB_ACTIVITY, crate::i18n::tr("Activity").to_string()));
+            if wishes.is_some() {
+                labels.push((TAB_WISHLIST, crate::i18n::tr("Wishlist").to_string()));
+            }
             if !is_me {
                 labels.push((TAB_FRIENDS, plural(friends_n as usize, "No Mutual Friends", "1 Mutual Friend", "{n} Mutual Friends")));
                 labels.push((TAB_SERVERS, plural(servers_n, "No Mutual Servers", "1 Mutual Server", "{n} Mutual Servers")));
@@ -3550,6 +3585,11 @@ impl RustCord {
                         } else {
                             // Stand-in cards until the profile arrives.
                             super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
+                        }
+                    }
+                    TAB_WISHLIST => {
+                        if let (Some(of), Some(list)) = (wishlist, &wishes) {
+                            super::wishlist::tab(ui, &ct, of, list, &user);
                         }
                     }
                     TAB_FRIENDS => {
@@ -4198,16 +4238,17 @@ impl RustCord {
             None => return,
         };
         let t = self.theme.clone();
-        let candidates: Vec<Id> =
-            self.store.guild_order.iter().copied().filter(|g| self.store.guilds.get(g).is_some_and(|gs| gs.guild.features.as_ref().is_some_and(|f| f.iter().any(|f| f == "GUILD_TAGS")))).collect();
-        // Each server's tag text and badge come from its guild profile.
-        for g in &candidates {
-            let asked = egui::Id::new(("tag_picker_asked", g.0));
-            if !self.guild_profiles.contains_key(g) && !ctx.data(|d| d.get_temp::<bool>(asked).unwrap_or(false)) {
-                ctx.data_mut(|d| d.insert_temp(asked, true));
-                self.backend.send(crate::backend::Command::FetchGuildProfile(*g));
-            }
-        }
+        // (A server's tag and badge come with it. Asking for each one's
+        // profile instead was a request for every such server, all at once.)
+        let tagged: Vec<(&discord::model::Guild, &str, Option<String>)> = self
+            .store
+            .guild_order
+            .iter()
+            .filter_map(|g| {
+                let guild = &self.store.guilds.get(g)?.guild;
+                guild.tag().map(|(tag, badge)| (guild, tag, badge))
+            })
+            .collect();
         let mut pick: Option<Option<Id>> = None;
         let search_id = egui::Id::new("tag_picker_search");
         let mut search: String = ctx.data(|d| d.get_temp(search_id)).unwrap_or_default();
@@ -4237,43 +4278,31 @@ impl RustCord {
                     if resp.clicked() {
                         pick = Some(None);
                     }
-                    for g in &candidates {
-                        let Some(gs) = self.store.guilds.get(g) else { continue };
-                        let gp = self.guild_profiles.get(g).and_then(|r| r.as_ref().ok());
-                        let tag = gp.and_then(|p| p.tag.clone()).filter(|t| !t.is_empty());
-                        let found = wanted.is_empty() || gs.guild.name.to_lowercase().contains(&wanted) || tag.as_ref().is_some_and(|t| t.to_lowercase().contains(&wanted));
-                        if (gp.is_some() && tag.is_none()) || !found {
+                    for (guild, tag, badge) in &tagged {
+                        if !wanted.is_empty() && ![guild.name.as_str(), tag].iter().any(|text| text.to_lowercase().contains(&wanted)) {
                             continue;
                         }
-                        let (r, resp) = row(ui, current == Some(*g));
+                        let (r, resp) = row(ui, current == Some(guild.id));
                         let icon_rect = Rect::from_center_size(r.left_center() + vec2(18.0, 0.0), vec2(24.0, 24.0));
-                        match gs.guild.icon_url(48) {
+                        match guild.icon_url(48) {
                             Some(u) => egui::Image::new(u).rounding(7.0).paint_at(ui, icon_rect),
                             None => {
                                 ui.painter().rect_filled(icon_rect, 7.0, overlay(0.16));
-                                ui.painter().with_clip_rect(icon_rect).text(icon_rect.center(), Align2::CENTER_CENTER, super::acronym(&gs.guild.name), FontId::proportional(9.0), t.text_normal);
+                                ui.painter().with_clip_rect(icon_rect).text(icon_rect.center(), Align2::CENTER_CENTER, super::acronym(&guild.name), FontId::proportional(9.0), t.text_normal);
                             }
                         }
                         let name_max = r.width() - 140.0;
                         // One line, "…" when it doesn't fit.
-                        let mut job = egui::text::LayoutJob::simple_singleline(gs.guild.name.clone(), FontId::proportional(14.0), t.header_primary);
+                        let mut job = egui::text::LayoutJob::simple_singleline(guild.name.clone(), FontId::proportional(14.0), t.header_primary);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
                         let galley = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(icon_rect.right() + 10.0, r.center().y - galley.size().y / 2.0), galley, t.header_primary);
-                        match &tag {
-                            Some(text) => {
-                                let badge = gp.and_then(|p| p.badge_hash.as_ref()).map(|b| format!("https://cdn.discordapp.com/guild-tag-badges/{g}/{b}.png?size=32"));
-                                super::paint_tag_chip(ui, ui.painter(), r.right() - 30.0 - 70.0, r.center().y, text, badge.as_deref(), &t);
-                            }
-                            None => {
-                                ui.painter().text(r.right_center() - vec2(34.0, 0.0), Align2::RIGHT_CENTER, "…", FontId::proportional(13.0), t.text_muted);
-                            }
-                        }
-                        if resp.clicked() && tag.is_some() {
-                            pick = Some(Some(*g));
+                        super::paint_tag_chip(ui, ui.painter(), r.right() - 30.0 - 70.0, r.center().y, tag, badge.as_deref(), &t);
+                        if resp.clicked() {
+                            pick = Some(Some(guild.id));
                         }
                     }
-                    if candidates.is_empty() {
+                    if tagged.is_empty() {
                         ui.label(RichText::new(crate::i18n::tr("None of your servers has a tag yet.")).size(13.0).color(t.text_muted));
                         ui.add_space(6.0);
                     }
@@ -4327,7 +4356,7 @@ fn value(ui: &mut Ui, t: &crate::style::Theme, text: &str) {
 
 /// Discord's text-subtle: #b5bac1 on dark themes; on a profile theme (whose
 /// see-through text [`RustCord::card_text_theme`] sets) its 88 % ink.
-fn subtle(t: &crate::style::Theme) -> Color32 {
+pub(super) fn subtle(t: &crate::style::Theme) -> Color32 {
     if t.text_normal.a() < 255 {
         t.header_secondary
     } else if t.light {

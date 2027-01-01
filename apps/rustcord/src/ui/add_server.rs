@@ -42,6 +42,8 @@ pub struct AddServer {
     /// box behind the dialog, say).
     keyboard: Option<Step>,
     icon: Option<PickedIcon>,
+    /// The icon in "Edit Image".
+    crop: Option<super::crop::Crop>,
     invite: String,
     error: Option<String>,
     /// A request is on its way (buttons wait).
@@ -268,7 +270,7 @@ fn close_button(ui: &mut Ui, t: &Theme, modal: Rect) -> bool {
 
 impl AddServer {
     fn new() -> Self {
-        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, invite: String::new(), error: None, busy: false }
+        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, crop: None, invite: String::new(), error: None, busy: false }
     }
 
     /// The dialog opened on `page` (`RUSTCORD_DEV_VIEW=add-server:<page>`).
@@ -365,6 +367,14 @@ impl RustCord {
             return;
         }
         let Some(mut st) = self.add_server.take() else { return };
+        if st.crop.is_some() {
+            if let Some(img) = super::crop::Crop::show(&mut st.crop, ctx, &self.theme) {
+                let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());
+                st.icon = Some(PickedIcon { data_uri: img.data_uri, uri, bytes: img.bytes });
+            }
+            self.add_server = Some(st);
+            return;
+        }
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // The dimmed app behind it; a click there closes the dialog.
@@ -402,10 +412,7 @@ impl RustCord {
             Some(Act::PickIcon) => {
                 if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a Server Icon")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1024, 8 << 20) {
-                        Ok(img) => {
-                            let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());
-                            st.icon = Some(PickedIcon { data_uri: img.data_uri, uri, bytes: img.bytes });
-                        }
+                        Ok(img) => st.crop = Some(super::crop::Crop::new(img.bytes, 1.0)),
                         Err(e) => self.toast(e, true),
                     }
                 }

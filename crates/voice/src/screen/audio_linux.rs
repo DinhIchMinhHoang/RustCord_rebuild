@@ -129,6 +129,18 @@ pub(super) struct Worker {
     quit: Arc<AtomicBool>,
 }
 
+/// Whether libpulse is installed (the sound server itself is connected per capture).
+pub(super) fn available() -> Result<(), &'static str> {
+    pulse::library().map(|_| ())
+}
+
+/// Which applications a capture mixes: the Go Live share's live choice, or one fixed
+/// application for the MicSoundboard plugin's live application audio.
+enum Selection {
+    Shared,
+    Fixed(Vec<String>),
+}
+
 impl Worker {
     pub(super) fn start(
         send: tokio::sync::mpsc::Sender<AudioChunk>,
@@ -136,17 +148,38 @@ impl Worker {
         ready: Arc<AtomicBool>,
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
+        Self::spawn(send, stop, ready, epoch, None, "rustcord-screen-audio")
+    }
+    /// Capture just `apps` (by name) for the MicSoundboard plugin's live application audio.
+    pub(super) fn start_selected(
+        send: tokio::sync::mpsc::Sender<AudioChunk>,
+        stop: Arc<AtomicBool>,
+        ready: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        apps: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        Self::spawn(send, stop, ready, epoch, Some(apps), "rustcord-mic-app")
+    }
+    /// `fixed`: these applications only, whatever the Go Live share's choice is.
+    fn spawn(
+        send: tokio::sync::mpsc::Sender<AudioChunk>,
+        stop: Arc<AtomicBool>,
+        ready: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        fixed: Option<Vec<String>>,
+        name: &str,
+    ) -> Result<Self, &'static str> {
         let quit = Arc::new(AtomicBool::new(false));
         let quitting = quit.clone();
         let thread = std::thread::Builder::new()
-            .name("rustcord-screen-audio".into())
+            .name(name.into())
             .spawn(move || {
                 let ended = || stop.load(Ordering::Acquire) || quitting.load(Ordering::Acquire);
                 // No device/server access for a cancelled share. All native work stays off video/UI.
                 if ended() || send.is_closed() {
                     return Ok(());
                 }
-                run(send, &ended, &ready, &epoch)
+                run(send, &ended, &ready, &epoch, fixed)
             })
             .map_err(|_| UNAVAILABLE)?;
         Ok(Self {
@@ -950,6 +983,7 @@ fn run(
     ended: &dyn Fn() -> bool,
     ready: &AtomicBool,
     epoch: &AtomicU64,
+    fixed: Option<Vec<String>>,
 ) -> Result<(), &'static str> {
     let own = OwnApplication::current()?;
     // Dropped last: every Enumeration and Capture below is gone before the connection.
@@ -961,7 +995,7 @@ fn run(
     let mut active_epoch = epoch.load(Ordering::Acquire);
     let mut active_revision = native.events.revision.get();
     let mut choice_revision = CHOICE_REVISION.load(Ordering::Acquire);
-    let mut chosen = choice();
+    let mut chosen = fixed.clone().or_else(choice);
     let started = Instant::now();
     let mut next_listing = started;
     let mut listed_at = started;
@@ -1015,7 +1049,7 @@ fn run(
         // Another choice of applications: those left out stop being captured now, and the
         // next listing (at once) attaches those added.
         let current_choice = CHOICE_REVISION.load(Ordering::Acquire);
-        if current_choice != choice_revision {
+        if fixed.is_none() && current_choice != choice_revision {
             choice_revision = current_choice;
             chosen = choice();
             captures.retain(|capture| included(chosen.as_deref(), &capture.input));

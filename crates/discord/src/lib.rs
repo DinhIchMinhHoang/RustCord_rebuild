@@ -8,11 +8,13 @@ pub mod gateway;
 pub mod guard;
 pub mod http;
 pub mod model;
+pub mod pictures;
 pub mod ratelimit;
 pub mod reqlog;
 pub mod settings_proto;
 pub mod shape;
 pub mod spotify;
+pub mod trust;
 
 pub use http::Http;
 pub use model::*;

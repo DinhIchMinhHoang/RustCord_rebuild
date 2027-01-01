@@ -9,11 +9,13 @@ mod captcha;
 pub mod checks;
 pub mod lock_window;
 mod verify;
+mod wishlist;
 pub mod emoji_frecency;
 mod compose_tools;
 mod format_bar;
 pub mod applications;
 mod connections;
+mod crop;
 mod embeds;
 pub mod reactions;
 mod expression;
@@ -31,6 +33,7 @@ pub mod button;
 pub mod interactions;
 mod login;
 mod members;
+pub(crate) mod report;
 mod mentions;
 pub mod message_keys;
 pub mod plugin_search;
@@ -75,6 +78,7 @@ mod nitro_subscriber;
 mod gradient;
 mod settings_icons;
 mod shortcuts;
+mod slider_keys;
 mod brand_icons;
 mod sidebar;
 pub mod speaking_ring;
@@ -89,6 +93,7 @@ pub mod soundboard;
 pub mod badges;
 pub mod invite;
 pub mod invite_card;
+pub(crate) mod quests;
 mod store;
 pub mod switch_accounts;
 pub mod moderation;
@@ -112,6 +117,7 @@ pub mod app_directory;
 pub mod discover;
 pub mod voice_notice;
 pub mod updates;
+mod user_voice_show;
 pub mod typed_shortcuts;
 pub mod toast;
 pub mod voice_message;
@@ -627,6 +633,7 @@ impl RustCord {
         self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
+        self.report_ui(ctx);
         self.voice_status_ui(ctx);
         self.group_invite_ui(ctx);
         self.leave_group_ui(ctx);
@@ -696,6 +703,8 @@ impl RustCord {
         self.full_profile_ui(ctx);
         self.profile_more_ui(ctx);
         self.share_picker_ui(ctx);
+        self.sound_question_ui(ctx);
+        self.plain_question_ui(ctx);
         self.camera_confirm_ui(ctx);
     }
 
@@ -1041,6 +1050,20 @@ pub fn chat_text() -> f32 {
 /// Anything that isn't a GIF comes back as it is. (A GIF's bare address
 /// shows its first frame too; nothing but the player plays GIFs.)
 pub fn anim(url: &str) -> String {
+    anim_sized(url, None)
+}
+
+/// [`anim`] for a picture shown whole at `size` points: a GIF then has as many
+/// pixels as the screen has there.
+pub fn anim_at(ui: &Ui, url: &str, size: egui::Vec2) -> String {
+    if url.starts_with("bytes://") {
+        return url.to_string();
+    }
+    anim_sized(url, Some(size * ui.ctx().pixels_per_point()))
+}
+
+/// [`anim`], playing at the size it is `shown` at (px of the screen).
+fn anim_sized(url: &str, shown: Option<egui::Vec2>) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") {
         return url.to_string();
@@ -1065,7 +1088,8 @@ pub fn anim(url: &str) -> String {
         return still;
     }
     // Playing: through the shared animation player (bounded memory, one clock).
-    crate::video::frame_uri(base, true).unwrap_or(still)
+    let key = shown.map_or(base.into(), |px| crate::video::shown_key(base, px.x, px.y));
+    crate::video::frame_uri(&key, true).unwrap_or(still)
 }
 
 /// The surfaces Discord lays its client-theme overlays on.
@@ -1327,7 +1351,7 @@ pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
 /// the animated version loads.
 pub fn animated_or_still(ui: &Ui, animated: Option<&str>, still: &str, size: egui::Vec2) -> String {
     if let Some(a) = animated {
-        let uri = anim(a);
+        let uri = anim_at(ui, a, size);
         match egui::Image::new(uri.clone()).load_for_size(ui.ctx(), size) {
             Ok(egui::load::TexturePoll::Ready { .. }) => return uri,
             Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
@@ -1894,6 +1918,18 @@ fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: O
             shape.into()
         }
         None => egui::Shape::rect_filled(rect, rounding, crate::style::overlay(0.06)),
+    }
+}
+
+/// Paint an image whole inside `rect`, centred, keeping its proportions.
+pub fn paint_contained(ui: &Ui, rect: Rect, img: egui::Image<'_>) {
+    match img.load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) if texture.size.x > 0.0 && texture.size.y > 0.0 => {
+            let size = texture.size * (rect.width() / texture.size.x).min(rect.height() / texture.size.y);
+            egui::widgets::paint_texture_at(ui.painter(), Rect::from_center_size(rect.center(), size), img.image_options(), &texture)
+        }
+        // (Loading, or it failed: what egui shows then.)
+        _ => img.paint_at(ui, rect),
     }
 }
 

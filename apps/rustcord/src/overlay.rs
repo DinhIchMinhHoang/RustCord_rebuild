@@ -131,6 +131,10 @@ fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
 /// The keys of a shortcut, one keycap each ("SHIFT", "`").
 pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
     let mut keys: Vec<String> = [(MOD_CONTROL, "CTRL"), (MOD_ALT, "ALT"), (MOD_SHIFT, "SHIFT")].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string()).collect();
+    let second = crate::hotkey::second_key(mods);
+    if second != 0 {
+        keys.push(crate::hotkey::name(second).to_uppercase());
+    }
     keys.push(crate::hotkey::name(key).to_uppercase());
     keys
 }

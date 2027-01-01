@@ -1539,10 +1539,8 @@ impl RustCord {
                 Act::Faq => self.ctx.open_url(egui::OpenUrl::new_tab(FAQ_URL)),
                 Act::Video => {
                     // Discord's explainer, in the app's own video pop-up.
-                    let mut v = crate::quest_video::QuestVideo::start(&self.ctx, Id(0), crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), 30.0, 0.0, (1920, 1080));
-                    v.report = false;
-                    v.plain = true;
-                    self.quest_video = Some(v);
+                    let v = crate::quest_video::QuestVideo::clip(crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), (1920, 1080));
+                    self.play_quest_video(v);
                 }
                 Act::LevelPerks(n) => self.guild_pages.boosts.modal = Some((gid, Modal::Level(n))),
                 Act::Perk(sku) => self.guild_pages.boosts.modal = Some((gid, Modal::Perk(sku))),

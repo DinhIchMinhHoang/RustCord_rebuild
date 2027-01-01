@@ -9,7 +9,9 @@ use super::button::{notice_button, text_button, Alert, Button};
 use crate::app::{RustCord, Screen, SettingsTab};
 use crate::i18n::{tr, trf};
 use crate::style::{Theme, POPOUT_SHADOW};
+use discord::checks::{Check, News, Proof, Request, Wanted};
 use discord::model::{channel_kind, Id};
+use tokio::sync::mpsc::{error::TryRecvError, UnboundedReceiver};
 use eframe::egui::{
     self, vec2, Align2, Area, CentralPanel, Color32, Context, Frame, Margin, Order,
     RichText, Stroke, Ui,
@@ -46,6 +48,7 @@ const POLICIES: [(&str, &str); 4] = [
 /// Discord's red notice (--status-danger), as for a lost connection.
 const RED: Color32 = Color32::from_rgb(0xd2, 0x2d, 0x39);
 
+const CAPTCHA_TAG: &str = "held:captcha";
 const AGREE_TAG: &str = "held:agree";
 const EMAIL_TAG: &str = "held:email";
 
@@ -95,13 +98,14 @@ impl Step {
 
     /// Done on discord.com, in the browser.
     fn on_the_web(self) -> bool {
-        // (Its captcha is reCAPTCHA, which RustCord can't show.)
-        matches!(self, Self::Captcha | Self::Phone | Self::PhoneAgain | Self::Questions)
+        matches!(self, Self::Phone | Self::PhoneAgain | Self::Questions)
     }
 }
 
 #[derive(Default)]
 pub struct AccountAlerts {
+    /// The answer of the captcha that is open for "Verification Required".
+    captcha: Option<UnboundedReceiver<(Proof, Option<Request>)>>,
     /// The window about the email that verifies the address: whether another
     /// one has just been sent.
     email: Option<bool>,
@@ -133,7 +137,7 @@ impl RustCord {
         CentralPanel::default()
             .frame(Frame::none().fill(t.page(t.bg_tertiary)))
             .show(ctx, |_| {});
-        let busy = self.api_busy(AGREE_TAG);
+        let busy = self.api_busy(CAPTCHA_TAG) || self.api_busy(AGREE_TAG);
         let mut pressed = None;
         let area = Area::new(egui::Id::new("account_held")).order(Order::Middle);
         area.anchor(Align2::CENTER_CENTER, vec2(0.0, 16.0))
@@ -159,6 +163,13 @@ impl RustCord {
 
     fn held_step(&mut self, ctx: &Context, step: Step) {
         match step {
+            Step::Captcha => {
+                // (Discord's client names no service here: its reCAPTCHA.)
+                let wanted = Wanted::Captcha(json!({ "captcha_service": "recaptcha" }));
+                let (check, answer) = Check::alone(wanted, Method::POST, "/users/@me/captcha/verify");
+                self.account_alerts.captcha = Some(answer);
+                self.check_news(News::Asked(check));
+            }
             Step::Email | Step::EmailAgain if self.store.account_email.is_some() => {
                 self.account_alerts.email = Some(false);
             }
@@ -176,10 +187,26 @@ impl RustCord {
     }
 
     /// Discord tells itself when the account can go on
-    /// (USER_REQUIRED_ACTION_UPDATE).
+    /// (USER_REQUIRED_ACTION_UPDATE); after a captcha its client goes on at once.
     fn held_answers(&mut self) {
-        if let Some(Err(e)) = self.api_take(AGREE_TAG) {
-            self.toast(e, true);
+        match self.account_alerts.captcha.as_mut().map(UnboundedReceiver::try_recv) {
+            Some(Ok((Proof::Captcha(answer), _))) => {
+                self.account_alerts.captcha = None;
+                let body = json!({ "captcha_key": answer.key });
+                self.api(CAPTCHA_TAG, Method::POST, "/users/@me/captcha/verify", Some(body));
+            }
+            Some(Ok(_) | Err(TryRecvError::Disconnected)) => self.account_alerts.captcha = None,
+            Some(Err(TryRecvError::Empty)) | None => {}
+        }
+        for tag in [CAPTCHA_TAG, AGREE_TAG] {
+            match self.api_take(tag) {
+                // (Discord may want something else by now.)
+                Some(Ok(_)) if tag == CAPTCHA_TAG && self.held_by().contains(&Step::Captcha) => {
+                    self.store.required_action = None;
+                }
+                Some(Err(e)) => self.toast(e, true),
+                Some(Ok(_)) | None => {}
+            }
         }
     }
 

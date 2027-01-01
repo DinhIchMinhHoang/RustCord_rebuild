@@ -1615,11 +1615,12 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
             }
             Command::FetchRequestPreviews(_) | Command::FetchApps(_) => {}
-            Command::FetchQuests | Command::EnrollQuest { .. } => {
+            Command::FetchQuests => {
                 em.emit(Event::Quests(Err("Quests come from Discord, so they need a real account (this is the demo).".into())));
             }
             Command::FetchShop => em.emit(Event::Shop(Err("The Shop comes from Discord, so it needs a real account (this is the demo).".into()))),
             // (No call audio in the demo: the sound stops here, decoded.)
+            Command::VoiceMicApp(app) => log::info!("demo: live application audio for the mic: {app:?}"),
             Command::VoiceMicSound(sound) => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),
             // Voice statuses and call start times (op 43): Hangout's call.
             Command::GatewaySend(v) if v["op"] == 43 && v["d"]["guild_id"] == G_RUST.to_string() => {
@@ -1635,6 +1636,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::CheckConnection | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
+            Command::Api { tag, path, .. } if path.starts_with("/reporting/") => {
+                let form = path.strip_prefix("/reporting/menu/").map(crate::ui::report::demo_form);
+                em.emit(Event::Api { tag, result: Ok(form.unwrap_or_else(|| json!({ "report_id": "1" }))) });
+            }
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
                 em.emit(Event::Api { tag, result: Ok(json!({})) });
             }

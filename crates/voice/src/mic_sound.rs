@@ -1,5 +1,5 @@
 // RustCord addition (not from Serein); MIT OR Apache-2.0 like the rest of the crate.
-//! Soundboard sounds played into your own outgoing voice (RustCord's MicSoundboard
+//! Soundboard sounds (and live application audio, through a second ring) played into your own outgoing voice (RustCord's MicSoundboard
 //! plugin), for calls where Discord's soundboard can't be used.
 //!
 //! The client decodes a sound before it plays (mono, 48 kHz, its volume applied) and
@@ -25,6 +25,8 @@ pub(crate) type MicSound = Arc<[f32]>;
 const WAITING: usize = 4;
 /// Sounds that can play over each other; one more is skipped.
 const VOICES: usize = 4;
+/// Live application audio that can wait for the worker: 8192 samples, about 170 ms.
+const LIVE: usize = 8192;
 
 /// A mic sound plays in the running call: its frames count as speech for your own
 /// speaking indicator, whatever the input sensitivity or Push to Talk say.
@@ -38,6 +40,10 @@ pub(crate) fn playing() -> bool {
 /// The client's end: hands sounds to the worker.
 pub(crate) struct Sender {
     ring: rtrb::Producer<MicSound>,
+    /// Live application audio samples (mono 48 kHz, volume applied).
+    live: rtrb::Producer<f32>,
+    /// Live samples handed over so far, counted after they are in the ring.
+    live_queued: Arc<AtomicU64>,
     /// Sounds handed over so far, counted after each one is in the ring.
     queued: Arc<AtomicU64>,
     /// A copy of each sound handed over, so the worker never drops the last one (which
@@ -48,6 +54,10 @@ pub(crate) struct Sender {
 /// The audio worker's end: mixes the sounds into the microphone.
 pub(crate) struct Player {
     ring: rtrb::Consumer<MicSound>,
+    live: rtrb::Consumer<f32>,
+    live_queued: Arc<AtomicU64>,
+    /// Live samples taken from the ring so far.
+    live_taken: u64,
     queued: Arc<AtomicU64>,
     /// Sounds taken from the ring so far.
     taken: u64,
@@ -61,13 +71,20 @@ pub(crate) struct Player {
 pub(crate) fn channel() -> (Sender, Player) {
     let (ring, incoming) = rtrb::RingBuffer::new(WAITING);
     let queued = Arc::new(AtomicU64::new(0));
+    let (live, live_incoming) = rtrb::RingBuffer::new(LIVE);
+    let live_queued = Arc::new(AtomicU64::new(0));
     let sender = Sender {
         ring,
+        live,
+        live_queued: live_queued.clone(),
         queued: queued.clone(),
         kept: Vec::with_capacity(WAITING + VOICES),
     };
     let player = Player {
         ring: incoming,
+        live: live_incoming,
+        live_queued,
+        live_taken: 0,
         queued,
         taken: 0,
         idle_at: 0,
@@ -88,6 +105,23 @@ impl Sender {
         self.queued.fetch_add(1, Ordering::Release);
         true
     }
+
+    /// Hand live application audio to the worker: mono 48 kHz samples with its volume
+    /// applied. Samples the ring has no room for are dropped, bounding the delay; returns
+    /// how many were queued.
+    pub fn push_live(&mut self, samples: &[f32]) -> usize {
+        let mut pushed = 0;
+        for &sample in samples {
+            if self.live.push(sample).is_err() {
+                break;
+            }
+            pushed += 1;
+        }
+        if pushed != 0 {
+            self.live_queued.fetch_add(pushed as u64, Ordering::Release);
+        }
+        pushed
+    }
 }
 
 impl Player {
@@ -95,7 +129,9 @@ impl Player {
     /// did, so the frame goes out as speech. Nothing playing costs one load and one branch.
     #[inline]
     pub fn mix(&mut self, frame: &mut Frame) -> bool {
-        if self.queued.load(Ordering::Relaxed) == self.idle_at {
+        if self.queued.load(Ordering::Relaxed) == self.idle_at
+            && self.live_queued.load(Ordering::Relaxed) == self.live_taken
+        {
             return false;
         }
         self.mix_playing(frame)
@@ -143,13 +179,25 @@ impl Player {
                 *voice = None;
             }
         }
-        if mixed {
+        // Live application audio fills the frame from its start, as many samples as the
+        // ring holds (the rest of the frame is the microphone alone).
+        let mut live = false;
+        for sample in frame.iter_mut() {
+            let Ok(next) = self.live.pop() else {
+                break;
+            };
+            *sample += next;
+            self.live_taken += 1;
+            live = true;
+        }
+        if mixed || live {
             clamp(frame);
         }
-        let more = self.voices.iter().any(Option::is_some);
-        self.idle_at = if more { u64::MAX } else { self.taken };
-        PLAYING.store(more, Ordering::Relaxed);
-        mixed
+        let more_voices = self.voices.iter().any(Option::is_some);
+        let more_live = self.live_taken != self.live_queued.load(Ordering::Relaxed);
+        self.idle_at = if more_voices { u64::MAX } else { self.taken };
+        PLAYING.store(more_voices || more_live, Ordering::Relaxed);
+        mixed || live
     }
 
     /// Stop every sound, and skip those waiting: the microphone was muted, reopened or
@@ -158,7 +206,12 @@ impl Player {
         while self.ring.pop().is_ok() {
             self.taken += 1;
         }
-        if self.voices.iter().any(Option::is_some) {
+        let mut live = false;
+        while self.live.pop().is_ok() {
+            self.live_taken += 1;
+            live = true;
+        }
+        if live || self.voices.iter().any(Option::is_some) {
             self.voices = Default::default();
             PLAYING.store(false, Ordering::Relaxed);
         }

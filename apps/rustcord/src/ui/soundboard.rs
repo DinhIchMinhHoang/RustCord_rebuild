@@ -90,6 +90,73 @@ pub struct Soundboard {
     /// The picker is choosing an entrance sound for this server (0: All
     /// Servers) instead of playing one.
     choose_for: Option<Id>,
+    /// The other applications playing sound, for MicSoundboard's app picker.
+    pub mic_apps: MicApps,
+    /// The last live application audio sent to the backend: call gen, application, volume.
+    mic_app_sent: Option<(u64, String, f32)>,
+}
+
+/// The other applications playing sound, listed off the UI thread for
+/// MicSoundboard's application picker.
+#[derive(Default)]
+pub struct MicApps {
+    listing: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    pub names: Vec<String>,
+    listed: bool,
+}
+
+impl MicApps {
+    /// Collect the last listing, and keep repainting while one runs.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.listing else { return };
+        match rx.try_recv() {
+            Ok(names) => {
+                self.names = names;
+                self.listed = true;
+                self.listing = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.listing = None;
+                self.listed = true;
+            }
+        }
+    }
+
+    /// List the applications playing sound now (if a listing isn't running).
+    pub fn refresh(&mut self) {
+        if self.listing.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.listing = Some(rx);
+        let spawned = std::thread::Builder::new().name("rustcord-mic-apps".into()).spawn(move || {
+            let _ = tx.send(voice::stream_audio_apps());
+        });
+        if spawned.is_err() {
+            self.listing = None;
+        }
+    }
+
+    /// List once, the first time the picker is shown.
+    pub fn ensure_listed(&mut self) {
+        if !self.listed && self.listing.is_none() {
+            self.refresh();
+        }
+    }
+}
+
+/// The most an entrance sound file may weigh.
+const ENTRANCE_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+fn read_entrance_file(path: &std::path::Path) -> Result<std::sync::Arc<[u8]>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > ENTRANCE_MAX_BYTES {
+        return Err(crate::i18n::tr("it is larger than 8 MB").to_string());
+    }
+    std::fs::read(path).map(Into::into).map_err(|e| e.to_string())
 }
 
 /// MicSoundboard's note for a sound that can't play.
@@ -158,7 +225,7 @@ impl RustCord {
     /// Servers. "Join Without Entrance Sound" skips it once.
     pub fn entrance_sound(&mut self) {
         let Some((guild, channel)) = self.voice.as_ref().and_then(|v| Some((v.guild?, v.channel))) else { return };
-        if self.soundboard.quiet_join.take() == Some(channel) || !self.can_use_entrance_sounds() {
+        if self.soundboard.quiet_join.take() == Some(channel) || self.play_entrance_file() || !self.can_use_entrance_sounds() {
             return;
         }
         let Some((sound, from)) = self.account_proto.join_sound(guild).or_else(|| self.account_proto.join_sound(Id(0))) else { return };
@@ -169,6 +236,60 @@ impl RustCord {
         }
         self.soundboard.entrance = Some((channel, sound, from, Instant::now()));
         self.entrance_ready();
+    }
+
+    /// Your own entrance sound file, if you chose one: its first 10 s through your
+    /// mic (and to you), nothing while you can't be heard. True: it takes the place
+    /// of the Nitro one.
+    fn play_entrance_file(&mut self) -> bool {
+        let path = self.voice_ui.prefs.entrance_file.clone();
+        if path.is_empty() {
+            return false;
+        }
+        if !self.call_facts().is_some_and(|f| mic::route(&f, true) == Route::Mic) {
+            return true;
+        }
+        match read_entrance_file(std::path::Path::new(&path)) {
+            Ok(bytes) => {
+                let volume = self.voice_ui.prefs.soundboard_volume / 100.0;
+                if volume > 0.0 {
+                    self.decode_for_mic(bytes.clone(), volume.min(1.0));
+                    self.audio.play_effect_for(bytes, volume, Duration::from_secs(10));
+                }
+            }
+            Err(e) => self.toast(crate::i18n::trf("Couldn't use this sound: {e}", &[("e", &e)]), true),
+        }
+        true
+    }
+
+    /// Settings → Voice & Video → Soundboard: your own entrance sound file.
+    pub(super) fn entrance_file_setting(&mut self, ui: &mut Ui, t: &Theme) {
+        super::settings::field_label(ui, t, "Your Own Entrance Sound");
+        super::settings::note(ui, t, "A sound file of yours, played through your microphone when you join a server's voice channel: its first 10 seconds, in place of the Nitro entrance sound. The others hear it as your voice, and nothing plays while you're muted. Up to 8 MB.");
+        ui.add_space(8.0);
+        let path = std::path::PathBuf::from(&self.voice_ui.prefs.entrance_file);
+        ui.horizontal(|ui| {
+            if ui.button(crate::i18n::tr("Choose a file…")).clicked() {
+                let dialog = rfd::FileDialog::new().add_filter(crate::i18n::tr("Sounds"), &["mp3", "ogg", "wav", "flac", "m4a"]);
+                if let Some(picked) = dialog.pick_file() {
+                    match read_entrance_file(&picked).and_then(|bytes| crate::audio::mic_sound(bytes, 1.0)) {
+                        Ok(_) => {
+                            self.voice_ui.prefs.entrance_file = picked.to_string_lossy().into_owned();
+                            self.voice_ui.changed();
+                        }
+                        Err(e) => self.toast(crate::i18n::trf("Couldn't use this sound: {e}", &[("e", &e)]), true),
+                    }
+                }
+            }
+            if let Some(name) = path.file_name() {
+                ui.label(name.to_string_lossy());
+                if ui.button(crate::i18n::tr("Remove")).clicked() {
+                    self.voice_ui.prefs.entrance_file.clear();
+                    self.voice_ui.changed();
+                }
+            }
+        });
+        ui.add_space(16.0);
     }
 
     /// Play the waiting entrance sound once its server's sounds are known
@@ -568,9 +689,22 @@ impl RustCord {
         }
     }
 
+    /// Keep the backend's live application audio capture in step with the
+    /// MicSoundboard plugin, the call and your mute state.
+    fn mic_app_sync(&mut self) {
+        let wanted = self.mic_app().filter(|_| self.call_facts().is_some_and(|f| mic::route(&f, true) == Route::Mic));
+        let call = self.voice.as_ref().filter(|v| v.connected).map(|v| v.gen);
+        let desired = call.zip(wanted).map(|(gen, (app, volume))| (gen, app, volume));
+        if self.soundboard.mic_app_sent != desired {
+            self.soundboard.mic_app_sent = desired.clone();
+            self.backend.send(crate::backend::Command::VoiceMicApp(desired.map(|(_, app, volume)| (app, volume))));
+        }
+    }
+
     /// The picker: search, Frequently Used, then each server's sounds and
     /// Discord's defaults, three to a row.
     pub fn soundboard_ui(&mut self, ctx: &egui::Context) {
+        self.mic_app_sync();
         if let Some(Err(e)) = self.api_take("soundboard-send") {
             self.toast(crate::i18n::trf("Couldn't play the sound: {e}", &[("e", &e)]), true);
         }
